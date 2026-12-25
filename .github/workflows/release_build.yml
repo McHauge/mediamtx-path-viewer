@@ -35,6 +35,16 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       -
+        # A commit can have both a pre-release and a stable tag, so name the pushed one.
+        # The notes of a stable release start at the previous stable release.
+        name: Select release tags
+        run: |
+          echo "GORELEASER_CURRENT_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          case "$GITHUB_REF_NAME" in
+            *-*) ;;
+            *) echo "GORELEASER_PREVIOUS_TAG=$(git tag --merged HEAD^ --sort=-version:refname | grep -v -e - | head -n 1)" >> "$GITHUB_ENV" ;;
+          esac
+      -
         name: Run GoReleaser
         # either 'goreleaser' (default) or 'goreleaser-pro'
         uses: goreleaser/goreleaser-action@v6
