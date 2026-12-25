@@ -47,8 +47,7 @@
                 <td>{{$seg.DurationStr}}</td>
                 {{if (ne $.PlaybackURL "")}}
                 <td>
-                    <button class="btn btn-outline-primary btn-sm"
-                            onclick="playSegment('{{$.PlaybackURL}}/get?path={{$.Name}}&start={{$seg.StartRFC}}&duration={{$seg.Duration}}&format=fmp4')">
+                    <button type="button" class="btn btn-outline-primary btn-sm" data-play="{{$seg.PlayUrl}}" aria-label="Play segment {{$seg.StartStr}}">
                         &#9654;
                     </button>
                 </td>
@@ -67,16 +66,3 @@
     No segment details available from the playback server.
 </div>
 {{end}}
-
-<script>
-    function playSegment(url) {
-        var container = document.getElementById('recordingPlayer');
-        var video = document.getElementById('recordingVideo');
-        if (!video || !container) return;
-
-        container.classList.remove('d-none');
-        video.src = url;
-        video.play();
-        container.scrollIntoView({ behavior: 'smooth' });
-    }
-</script>

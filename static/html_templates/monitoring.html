@@ -2,25 +2,25 @@
 <html lang="en" data-bs-theme="dark">
 <head>
     <title>Monitoring - MediaMTX Path Viewer</title>
-    <link rel="icon" href="{{.BaseURL}}/static/pictures/icon.png" type="image/x-icon">
+    <link rel="icon" href="{{.BaseURL}}/static/pictures/icon.png" type="image/png">
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="{{.BaseURL}}/static/css/bootstrap_5_3_3.min.css">
+    <link rel="stylesheet" href="{{.BaseURL}}/static/css/bootstrap_5_3_9.min.css">
     <link rel="stylesheet" href="{{.BaseURL}}/static/css/custom.css">
-    <script src="{{.BaseURL}}/static/js/htmx.min.js"></script>
-    <script src="{{.BaseURL}}/static/js/bootstrap.bundle.min.js"></script>
+    <script defer src="{{.BaseURL}}/static/js/htmx.min.js"></script>
+    <script defer src="{{.BaseURL}}/static/js/bootstrap.bundle.min.js"></script>
+    <script defer src="{{.BaseURL}}/static/js/app.js"></script>
 </head>
-<body hx-trigger="load" hx-get="{{.BaseURL}}/monitoring-list/" hx-target="#monitoring-content">
+<body>
 
     <!-- Navbar -->
-    <nav class="navbar navbar-dark bg-dark fixed-top navbar-expand">
-        <div class="container-fluid">
+    <nav class="navbar navbar-dark bg-dark sticky-top navbar-expand">
+        <div class="container-fluid flex-wrap row-gap-2">
             <a class="navbar-brand d-flex align-items-center gap-2" href="{{.BaseURL}}/">
                 <img src="{{.BaseURL}}/static/pictures/icon.png" alt="Logo" width="24" height="24">
                 MediaMTX Path Viewer
             </a>
-            <div class="d-flex align-items-center gap-3">
+            <div class="d-flex flex-wrap align-items-center gap-2 gap-md-3">
                 <a class="btn btn-outline-light btn-sm" href="{{.BaseURL}}/">Streams</a>
                 <a class="btn btn-outline-light btn-sm" href="{{.BaseURL}}/recordings/">Recordings</a>
                 <a class="btn btn-light btn-sm" href="{{.BaseURL}}/monitoring/">Monitoring</a>
@@ -40,7 +40,9 @@
 
     <!-- Main Content -->
     <div class="container-fluid py-3">
-        <div id="monitoring-content">
+        <div id="connection-error" class="alert alert-warning" role="alert" hidden></div>
+        <div id="monitoring-content" hx-get="{{.BaseURL}}/monitoring-list/" hx-sync="this:drop"
+             hx-trigger="load, every 10s [shouldPoll()], visibilitychange[shouldPoll()] from:document" data-keep-collapsed>
             <!-- Loading state (replaced by HTMX) -->
             <div class="loading-state">
                 <div class="spinner-border text-secondary mb-3" role="status">
@@ -61,20 +63,6 @@
         </div>
     </footer>
 
-    <script>
-        // Auto-refresh toggle
-        document.getElementById('autoRefreshToggle').addEventListener('change', function() {
-            document.body.setAttribute('data-auto-refresh', this.checked ? 'true' : 'false');
-        });
-
-        // Check auto-refresh state before HTMX polling fires
-        document.body.addEventListener('htmx:trigger', function(event) {
-            var autoRefresh = document.body.getAttribute('data-auto-refresh');
-            if (autoRefresh === 'false' && event.detail.elt && event.detail.elt.hasAttribute('data-auto-poll')) {
-                event.preventDefault();
-            }
-        });
-    </script>
 
 </body>
 </html>

@@ -3,12 +3,18 @@
 /* Base */
 body {
     background-color: #121212;
-    padding-top: 56px; /* Fixed navbar offset */
 }
 
 /* Navbar */
 .navbar {
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Navbar and scrolling: only stick when there is enough height for both */
+@media (max-width: 767.98px) {
+    .navbar {
+        position: static;
+    }
 }
 
 .navbar .badge {
@@ -24,18 +30,17 @@ body {
 .stream-group-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
     padding: 0.5rem 0;
     margin-bottom: 0.75rem;
+    border: 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    cursor: pointer;
-}
-
-.stream-group-header h5 {
-    margin-bottom: 0;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
+    color: inherit;
+    background: none;
+    font-size: 1.25rem;
+    font-weight: 500;
+    text-align: left;
 }
 
 .stream-group-header .collapse-icon {
@@ -58,7 +63,11 @@ body {
 }
 
 .stream-card .card-body {
-    cursor: pointer;
+    width: 100%;
+    border: 0;
+    color: inherit;
+    background: none;
+    text-align: left;
 }
 
 /* Video Container */
@@ -76,6 +85,30 @@ body {
     height: 100%;
     object-fit: contain;
     border: none;
+}
+
+.player {
+    height: 100%;
+}
+
+.player-message,
+.player-offline {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    text-align: center;
+}
+
+.player-message {
+    background: rgba(0, 0, 0, 0.7);
+}
+
+.player-message:empty,
+[data-player]:not([data-player=""]) .player-offline {
+    display: none;
 }
 
 /* Compact stream info below video */
@@ -96,6 +129,7 @@ body {
 .stream-meta {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.5rem;
     font-size: 0.8rem;
 }

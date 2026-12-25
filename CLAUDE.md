@@ -7,7 +7,7 @@
 ## Tech Stack
 
 - **Backend:** Go 1.26 (standard library `net/http` router)
-- **Frontend:** Go `html/template`, Bootstrap 5.3.3 (dark theme), HTMX 1.9.2, HLS.js
+- **Frontend:** Go `html/template`, Bootstrap 5.3.9 (dark theme), HTMX 2.0.11, HLS.js 1.7.5
 - **Build:** Docker (Alpine), GoReleaser, npm scripts (dev tooling only)
 - **Dependencies:** Minimal — `godotenv` for env loading, `env_logger`/`logrus` for logging
 
@@ -17,11 +17,13 @@
 ├── main.go                 # Entry point, HTTP routing, env loading
 ├── main_types.go           # Data structures (HTMLdata, MediaMTX, Path, Session)
 ├── mediamtx.go             # MediaMTX REST API client and data formatting
+├── static.go               # Serves css/js/pictures, pre-compressed and with ETags
+├── viewer_test.go          # Tests, run against a fake MediaMTX API
 ├── version/
 │   └── version.go          # Version/build info management
 ├── static/
 │   ├── css/                # Bootstrap CSS (minified)
-│   ├── js/                 # HTMX (minified), HLS.js
+│   ├── js/                 # app.js (our own code), HTMX, HLS.js, Bootstrap (minified)
 │   ├── html_templates/     # Go HTML templates (index, path_list)
 │   └── pictures/           # Favicon
 ├── dockerfile              # Docker image definition (golang:1.26-alpine)
@@ -37,7 +39,9 @@
 - **Embedded static assets** — All CSS, JS, HTML templates, and images are embedded into the binary via `//go:embed static`, producing a single self-contained executable.
 - **HTMX for dynamic content** — Stream list and viewer counts update via HTMX partial page replacement, avoiding a JavaScript framework.
 - **Code generation** — `go generate` runs `injectGitVars.sh` to produce `gitinfo.go` (git-ignored) with build metadata. This must run before building.
-- **No test suite** — There are currently no `*_test.go` files or automated tests.
+- **Tests** — `go generate && go test ./...`; `startViewer` in `viewer_test.go` runs the app against a fake API. The release workflow runs them too.
+- **The stream list is merged, not swapped** — `app.js` merges each response of `/connect-to-server/` into the page (`data-group`, `data-path`, `data-part`), so playing videos are not restarted.
+- **Players only run when visible** — categories start collapsed; collapsing one, or scrolling a card away, destroys its player.
 
 ## Development Workflow
 
@@ -81,7 +85,7 @@ Releases are automated via GitHub Actions. Push a git tag to trigger GoReleaser,
 **Required:**
 | Variable | Description |
 |---|---|
-| `MEDIAMTX_API_URL` | MediaMTX API server address (forced to `http://`) |
+| `MEDIAMTX_API_URL` | MediaMTX API server address (`http://` when no scheme is given; a port in it wins over `MEDIAMTX_API_PORT`) |
 | `MEDIAMTX_WEBRTC_URL` | WebRTC stream base URL |
 | `MEDIAMTX_HLS_URL` | HLS stream base URL |
 
@@ -103,9 +107,13 @@ Releases are automated via GitHub Actions. Push a git tag to trigger GoReleaser,
 
 **Docs:** https://mediamtx.org/docs/references/control-api
 **OpenAPI spec:** https://github.com/bluenviron/mediamtx/blob/main/api/openapi.yaml
-**Current version at time of writing:** v1.19.2
+**Current version at time of writing:** v1.23.0
 
-> **v1.19.2 notes:** `Path` fields `ready`/`readyTime`/`tracks` and session `bytesReceived`/`bytesSent`/`rtpPackets*` are **deprecated** in favor of `available`/`online`/`availableTime`, `tracks2` (objects with `codec`/`codecProps`), and `inbound*`/`outbound*`. The deprecated aliases still populate, but the code reads the new `Path` fields (see `formatPathData`) and keeps the deprecated ones only as a fallback for older servers.
+> **Notes:**
+> - Deprecated fields are only a fallback for older servers, in the `Legacy*` struct fields.
+> - Endpoints were renamed in v1.21 (`/v3/hlsmuxers/list` → `/v3/hls/muxers/list`). `getList` tries the new name first and the old one on a 404. A disabled protocol also gives a 404.
+> - `online` is true for a configured source that delivers nothing, for example on-demand RTSP. `available` tells if there is something to watch. See the `status*` constants.
+> - `/v3/recordings/list` and `/v3/recordings/get/{name}` open every segment to get the duration and can take minutes. From v1.23 the overview uses `/v3/paths/list?includeRecordings=true` instead (`findRecordings`).
 
 All endpoints are paginated via `?page=N&itemsPerPage=N` where applicable.
 
@@ -113,14 +121,15 @@ All endpoints are paginated via `?page=N&itemsPerPage=N` where applicable.
 - `GET /v3/paths/list` — All active paths (paginated)
 - `GET /v3/paths/get/{name}` — Single path details (source, available/online, tracks2, readers, inboundFramesInError)
 - `GET /v3/info` — Server version + startup time (uptime)
-- `GET /v3/hlsmuxers/list` — HLS muxers (per-path bytesSent)
-- `GET /v3/hlssessions/list` — HLS reader sessions (remoteAddr, user, isCDN, outboundBytes) — per-viewer HLS + geo
-- `GET /v3/rtspsessions/list` + `GET /v3/rtspssessions/list` — RTSP + RTSPS (TLS) sessions
-- `GET /v3/rtmpconns/list` + `GET /v3/rtmpsconns/list` — RTMP + RTMPS (TLS) connections
-- `GET /v3/srtconns/list` — SRT connections (RTT, send/receive rate, link capacity, loss)
-- `GET /v3/webrtcsessions/list` — WebRTC sessions (candidates, RTP metrics)
-- `GET /v3/moqsessions/list` — Media-over-QUIC sessions (new in v1.19.0)
-- `GET /v3/recordings/list` — Recording segments (cross-referenced to mark recording paths)
+- `GET /v3/hls/muxers/list` — HLS muxers (per-path bytesSent)
+- `GET /v3/hls/sessions/list` — HLS reader sessions (remoteAddr, user, isCDN, outboundBytes) — per-viewer HLS + geo
+- `GET /v3/rtsp/sessions/list` + `GET /v3/rtsps/sessions/list` — RTSP + RTSPS (TLS) sessions
+- `GET /v3/rtmp/conns/list` + `GET /v3/rtmps/conns/list` — RTMP + RTMPS (TLS) connections
+- `GET /v3/srt/conns/list` — SRT connections (RTT, send/receive rate, link capacity, loss)
+- `GET /v3/webrtc/sessions/list` — WebRTC sessions (candidates, RTP metrics)
+- `GET /v3/moq/sessions/list` — Media-over-QUIC sessions (new in v1.19.0)
+- `GET /v3/recordings/get/{name}` — Segments of one recording
+- `GET /v3/recordings/list` — Only for servers before v1.23
 
 > **Note:** Kick endpoints (`POST .../kick/{id}`) are deliberately NOT exposed — the dashboard has no login, so proxying kick actions would let anyone with page access disconnect sessions. Revisit once the app has its own authentication.
 
@@ -134,51 +143,43 @@ All endpoints are paginated via `?page=N&itemsPerPage=N` where applicable.
 | **RTSP Connections** | `GET /v3/rtspconns/list`, `GET .../get/{id}` | remoteAddr, session, tunnel, bytes (raw conns; sessions are used instead) |
 | **Single-item gets** | `GET /v3/{type}/get/{id}` for all session/conn types | Same data as list, one item |
 | **Kick** | `POST .../kick/{id}` for all session/conn types | Disconnect a session (see note above) |
-| **Recording detail** | `GET /v3/recordings/get/{name}`, `DELETE .../deletesegment` | Per-recording segments, segment deletion |
+| **Recording detail** | `DELETE .../deletesegment` | Segment deletion |
 
 ## Source Code Guide
 
 ### main.go
-- `main()` — Loads env, parses flags, creates HTTP client, sets up routes, starts server
-- `setupRoutes()` — Registers endpoints:
-  - `GET /` — Serves the index page (navbar, modal, toast containers)
-  - `GET /connect-to-server/` — HTMX endpoint returning grouped stream grid
-  - `GET /viewCount/{id}` — HTMX endpoint returning updated viewer count
-  - `GET /stream-detail/{id}` — HTMX endpoint returning modal content for stream detail
-  - `GET /monitoring-list/` — HTMX endpoint aggregating info + paths + all session/conn types (incl. HLS sessions, MoQ, RTSPS/RTMPS), geo, and per-stream summaries
-- `serveStatic()` — Serves embedded CSS, JS, and icon files
+- `main()` — Parses flags, loads env, creates the HTTP clients, starts the server
+- `setupRoutes()` — `handlePage` registers full pages, `handlePartial` the content loaded by HTMX (404/502 on API errors):
+  - `/`, `/recordings/`, `/monitoring/` — Pages
+  - `/connect-to-server/`, `/recordings-list/`, `/monitoring-list/` — Their content
+  - `/stream-detail/{name...}`, `/recording-detail/{name...}` — Modal content
+  - `/viewCount/{name...}` — Viewer count in the stream modal
+- `getMonitoringData()` — Collects everything for the monitoring page
 - `getEnv()` — Loads `.env` file and reads all environment variables with defaults/validation
 
 ### main_types.go
-- `HTMLdata` — Template rendering context (includes `Groups`, `Version`)
-- `PathGroup` — Group of paths sharing the same PathName prefix
-- `MediaMTX` — API response wrapper (paginated)
-- `Path` — Stream path with source info, tracks, readers, and generated fields (URLs, display names)
-- `Session` — Reader/source session (type + id)
+- `Path`, `PathTrack`, `Recording`, `*Session`, `*Conn` — API objects plus derived fields for the templates
+- `HTMLdata`, `RecordingsHTMLdata`, `MonitoringHTMLdata`, ... — Template data
 
 ### mediamtx.go
-- `getMediamtxPaths()` — Fetches paginated path list from `/v3/paths/list`
-- `getMediamtxPath()` — Fetches single path from `/v3/paths/get/{path}`
-- `formatPathData()` — Enriches path with stream URLs, PrettyName, PathName, HTML-safe ID; derives `Ready`/`Tracks`/`ReadyTimeStr` from the v1.19.2 `available`/`tracks2`/`availableTime` fields (fallback to deprecated fields)
-- `sortPaths()` / `groupPaths()` — Sort/group paths hierarchically by PathName
-- `mediamtxAPIRequest()` — Shared GET helper (auth-aware)
-- `getMediamtxInfo/HLSMuxers/HLSSessions/RTSPSessions/RTSPSSessions/RTMPConns/RTMPSConns/SRTConns/WebRTCSessions/MoQSessions()` — Monitoring fetchers (list endpoints), each formatting derived display strings
-- `collectRemoteIPs()` / `lookupGeoIP()` / `applyGeoData()` — Batch GeoIP enrichment via ip-api.com (includes HLS + MoQ sessions)
-- `buildStreamSummaries()` — Per-path viewer/bandwidth aggregation across all protocols (HLS viewers from sessions, MoQ included)
+- `buildAPIBase()`, `mediamtxAPIRequest()`, `getList()` — API access, paging, fallback to old endpoint names
+- `getMediamtxPaths()` / `getMediamtxPath()` / `formatPathData()` — Paths with status, tracks, URLs and names
+- `getMediamtxRecordings()` / `findRecordings()` / `getPlaybackSegments()` — Recordings
+- `getMediamtxMonitoring()` / `Monitoring.format()` — All session/connection lists, fetched in parallel
+- `lookupGeoIP()` / `applyGeoData()` — GeoIP via ip-api.com, public IPs only, cached
+- `buildStreamSummaries()` — Per-path viewer/bandwidth aggregation
 
-### HTML Templates (static/html_templates/)
-- `index.html` — Page shell with navbar, Bootstrap modal/toast containers, footer
-- `path_list.html` — Grouped responsive grid of stream cards with video players, badges, protocol links, empty state, and auto-updating viewer counts (5s HTMX polling)
-- `stream_detail.html` — Modal content with large video player, metadata, and protocol links
+### static/js/app.js
+Players, list merging, search/filter, refreshing, error banner, modals, copy buttons (`data-copy`) and recording playback (`data-play`).
 
 ## Code Conventions
 
 - **Naming:** CamelCase for Go identifiers; `UPPER_SNAKE_CASE` for environment variable references
 - **Error handling:** `log.Should(err)` for non-critical errors (log and continue); `log.Fatalf()` for fatal startup errors; standard `(value, error)` return tuples for API functions
 - **Logging:** Uses `env_logger` (wraps logrus) — log level controlled via `LOG` env var
-- **Templates:** Go `html/template` with `{{.Field}}` syntax; templates parsed fresh per request
-- **Frontend interactivity:** HTMX attributes (`hx-get`, `hx-trigger`, `hx-swap`) for all dynamic behavior; no custom JavaScript framework
-- **Path ID encoding:** Forward slashes in stream paths are replaced with dashes for use as HTML element IDs
+- **Templates:** Go `html/template` with `{{.Field}}` syntax; templates parsed once at startup
+- **Frontend interactivity:** HTMX attributes (`hx-get`, `hx-trigger`, `hx-swap`) to load content, `app.js` for the rest; no JavaScript framework
+- **Path names:** Used unchanged in URLs and `data-path`; never turn them into IDs, `a/b-c` and `a-b/c` would collide
 
 ## Files to Never Commit
 
@@ -192,5 +193,5 @@ All endpoints are paginated via `?page=N&itemsPerPage=N` where applicable.
 - **Adding a new route:** Add handler in `setupRoutes()` in `main.go`, create HTML template in `static/html_templates/`
 - **Adding a new environment variable:** Add to `getEnv()` in `main.go`, document in `dockerfile` ENV block, and add to the table above
 - **Modifying stream display:** Edit `static/html_templates/path_list.html` (Go template + HTMX)
-- **Adding a new static file:** Place in `static/` directory (it's auto-embedded), then add a handler in `serveStatic()` in `main.go`
+- **Adding a new static file:** Place in `static/` directory (it's auto-embedded); css, js and pictures are served automatically by `static.go`
 - **Changing API integration:** Modify functions in `mediamtx.go`; add new fields to `Path` struct in `main_types.go`

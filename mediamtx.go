@@ -2,270 +2,391 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"sort"
+	"net/netip"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	log "github.com/s00500/env_logger"
 )
 
-func getMediamtxPaths(client *http.Client, page, itemsPrePage int) (MediaMTX, error) {
-	data := MediaMTX{}
+const (
+	itemsPerPage = 1000
+	timeFormat   = "2006-01-02 15:04:05"
+)
 
-	host := MEDIAMTX_API_URL + ":" + MEDIAMTX_API_PORT
-	url := fmt.Sprintf("%s/v3/paths/list/?page=%d&itemsPerPage=%d", host, page, itemsPrePage)
-	req, err := http.NewRequest("GET", url, nil)
+// errNotFound is returned when the API answers with 404: the item is gone, the
+// protocol is disabled on the server or the server is too old for the endpoint
+var errNotFound = errors.New("not found")
+
+// buildAPIBase turns the configured API address and port into a base URL.
+// A port or scheme that is part of the address wins over the defaults.
+func buildAPIBase(address, defaultPort string) (string, error) {
+	if !strings.Contains(address, "://") {
+		address = "http://" + address
+	}
+
+	u, err := url.Parse(address)
 	if err != nil {
-		return data, err
+		return "", err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("unsupported scheme %q, use http or https", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("missing host in %q", address)
+	}
+
+	port := cmp.Or(u.Port(), defaultPort)
+	return u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port) + strings.TrimRight(u.Path, "/"), nil
+}
+
+// mediamtxAPIRequest gets an API endpoint and decodes the JSON response into target
+func mediamtxAPIRequest(ctx context.Context, client *http.Client, endpoint string, target any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediamtxAPIBase+endpoint, nil)
+	if err != nil {
+		return err
 	}
 
 	if MEDIAMTX_USERNAME != "" || MEDIAMTX_PASSWORD != "" {
 		req.SetBasicAuth(MEDIAMTX_USERNAME, MEDIAMTX_PASSWORD)
 	}
-
-	req.Header.Add("Accept", "application/json")
-	req.Header.Add("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return data, err
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return data, fmt.Errorf("MediaMTX API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return data, err
-	}
-
-	// Decode the JSON response
-	err = json.Unmarshal([]byte(respBody), &data)
-	if err != nil {
-		return data, err
-	}
-
-	for i, path := range data.Items {
-		// Format the path data (derives Ready/Tracks/ReadyTimeStr, stream URLs, names)
-		path = formatPathData(path)
-
-		// Add the total readers
-		path.TotalReaders = len(path.Readers)
-		data.Items[i] = path
-	}
-
-	data.Items = sortPaths(data.Items)
-
-	return data, err
-}
-
-func getMediamtxPath(client *http.Client, path string) (Path, error) {
-	data := Path{}
-
-	host := MEDIAMTX_API_URL + ":" + MEDIAMTX_API_PORT
-	url := fmt.Sprintf("%s/v3/paths/get/%s", host, path)
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return data, err
-	}
-
-	if MEDIAMTX_USERNAME != "" || MEDIAMTX_PASSWORD != "" {
-		req.SetBasicAuth(MEDIAMTX_USERNAME, MEDIAMTX_PASSWORD)
-	}
-
-	req.Header.Add("Accept", "application/json")
-	req.Header.Add("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return data, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return data, fmt.Errorf("MediaMTX API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return data, err
-	}
-
-	// Decode the JSON response
-	err = json.Unmarshal([]byte(respBody), &data)
-	if err != nil {
-		return data, err
-	}
-
-	// Format the path data (derives Ready/Tracks/ReadyTimeStr, stream URLs, names)
-	data = formatPathData(data)
-
-	// Add the total readers
-	data.TotalReaders = len(data.Readers)
-
-	return data, err
-}
-
-func formatPathData(path Path) Path {
-	path.ID = strings.ReplaceAll(path.Name, "/", "-")
-
-	// Derive readiness/tracks from v1.19.2 fields, falling back to the deprecated
-	// ready/readyTime/tracks fields for older MediaMTX servers.
-	path.Ready = path.Available || path.LegacyReady
-
-	readyTime := path.AvailableTime
-	if readyTime.IsZero() {
-		readyTime = path.LegacyReadyTime
-	}
-	path.ReadyTimeStr = ""
-	if !readyTime.IsZero() {
-		path.ReadyTimeStr = readyTime.Format("2006-01-02 15:04:05")
-	}
-
-	if len(path.Tracks2) > 0 {
-		path.Tracks = make([]string, 0, len(path.Tracks2))
-		for _, t := range path.Tracks2 {
-			path.Tracks = append(path.Tracks, t.Codec)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		err := fmt.Errorf("MediaMTX API returned status %d for %s: %s", resp.StatusCode, endpoint, body)
+		if resp.StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("%w: %w", errNotFound, err)
 		}
-	} else {
-		path.Tracks = path.LegacyTracks
+		return err
 	}
 
-	if MEDIAMTX_WEBRTC_URL != "" {
-		path.StreamWebRTC = fmt.Sprintf("%s/%s", MEDIAMTX_WEBRTC_URL, path.Name)
+	return json.NewDecoder(resp.Body).Decode(target)
+}
+
+// getList fetches all items of a list endpoint, following the pagination.
+// MediaMTX v1.21 renamed most of them, legacyEndpoint is tried when the new name is not found.
+func getList[T any](ctx context.Context, client *http.Client, endpoint, legacyEndpoint string) ([]T, error) {
+	var items []T
+
+	separator := "?"
+	if strings.Contains(endpoint, "?") {
+		separator = "&"
 	}
-	if MEDIAMTX_HLS_URL != "" {
-		path.StreamHls = fmt.Sprintf("%s/%s", MEDIAMTX_HLS_URL, path.Name)
+
+	for page := 0; ; page++ {
+		var data struct {
+			PageCount int `json:"pageCount"`
+			Items     []T `json:"items"`
+		}
+
+		err := mediamtxAPIRequest(ctx, client, fmt.Sprintf("%s%spage=%d&itemsPerPage=%d", endpoint, separator, page, itemsPerPage), &data)
+		if errors.Is(err, errNotFound) && page == 0 && legacyEndpoint != "" {
+			return getList[T](ctx, client, legacyEndpoint, "")
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, data.Items...)
+		if page+1 >= data.PageCount || len(data.Items) == 0 {
+			return items, nil
+		}
 	}
-	if MEDIAMTX_RTMP_URL != "" {
-		path.StreamRtmp = fmt.Sprintf("%s/%s", MEDIAMTX_RTMP_URL, path.Name)
+}
+
+func getMediamtxPaths(ctx context.Context, client *http.Client) ([]Path, error) {
+	paths, err := getList[Path](ctx, client, "/v3/paths/list", "")
+	if err != nil {
+		return nil, err
 	}
-	if MEDIAMTX_RTSP_URL != "" {
-		path.StreamRtsp = fmt.Sprintf("%s/%s", MEDIAMTX_RTSP_URL, path.Name)
+
+	for i := range paths {
+		formatPathData(&paths[i])
 	}
-	if MEDIAMTX_MOQ_URL != "" {
-		path.StreamMoq = fmt.Sprintf("%s/%s", MEDIAMTX_MOQ_URL, path.Name)
+	slices.SortFunc(paths, func(a, b Path) int {
+		return cmp.Or(cmp.Compare(a.PathName, b.PathName), cmp.Compare(a.PrettyName, b.PrettyName), cmp.Compare(a.Name, b.Name))
+	})
+	return paths, nil
+}
+
+func getMediamtxPath(ctx context.Context, client *http.Client, name string) (Path, error) {
+	path := Path{}
+	if err := mediamtxAPIRequest(ctx, client, "/v3/paths/get/"+escapePath(name), &path); err != nil {
+		return path, err
 	}
+	formatPathData(&path)
+	return path, nil
+}
+
+// markRecordings fills IsRecording. MediaMTX reports it since v1.22, on older
+// versions every path that has recordings is marked.
+func markRecordings(ctx context.Context, client *http.Client, paths []Path) {
+	hasRecordings := map[string]bool{}
+	if slices.ContainsFunc(paths, func(p Path) bool { return p.Recording == nil }) {
+		recordings, err := getList[Recording](ctx, client, "/v3/recordings/list", "")
+		if err != nil {
+			log.Debugf("Skipping recordings: %s", err)
+		}
+		for _, rec := range recordings {
+			hasRecordings[rec.Name] = true
+		}
+	}
+
+	for i, path := range paths {
+		if path.Recording != nil {
+			paths[i].IsRecording = *path.Recording
+		} else {
+			paths[i].IsRecording = hasRecordings[path.Name]
+		}
+	}
+}
+
+// formatPathData derives everything the templates need. The fields that MediaMTX
+// deprecated are only used when an older server does not send the new ones.
+func formatPathData(path *Path) {
+	path.Ready = path.Available || path.LegacyReady
+	online := path.Ready
+	if path.Online != nil {
+		online = *path.Online
+	}
+
+	startTime := path.AvailableTime
+	switch {
+	case online && path.Ready:
+		path.Status = statusLive
+		if !path.OnlineTime.IsZero() {
+			startTime = path.OnlineTime
+		}
+	case path.Ready:
+		path.Status = statusStandby
+	case online:
+		path.Status = statusIdle
+	default:
+		path.Status = statusOffline
+	}
+	if startTime.IsZero() {
+		startTime = path.LegacyReadyTime
+	}
+	if !startTime.IsZero() {
+		path.ReadyTimeStr = startTime.Format(timeFormat)
+	}
+
+	path.Tracks = path.LegacyTracks
+	if len(path.Tracks2) > 0 {
+		path.Tracks = nil
+		for _, track := range path.Tracks2 {
+			path.Tracks = append(path.Tracks, track.String())
+		}
+	}
+
+	path.TotalReaders = cmp.Or(path.ReaderCount, len(path.LegacyReaders))
+	path.InboundBytes = cmp.Or(path.InboundBytes, path.LegacyBytesReceived)
+
+	path.StreamWebRTC = streamURL(MEDIAMTX_WEBRTC_URL, path.Name)
+	path.StreamHls = streamURL(MEDIAMTX_HLS_URL, path.Name)
+	path.StreamRtmp = streamURL(MEDIAMTX_RTMP_URL, path.Name)
+	path.StreamRtsp = streamURL(MEDIAMTX_RTSP_URL, path.Name)
+	path.StreamMoq = streamURL(MEDIAMTX_MOQ_URL, path.Name)
 	if MEDIAMTX_SRT_URL != "" {
 		// SRT uses a streamid query parameter instead of a URL path
 		path.StreamSrt = fmt.Sprintf("%s?streamid=read:%s", MEDIAMTX_SRT_URL, path.Name)
 	}
 
-	// Add the stream URL
-	if path.Source.Type == "webRTCSession" {
-		path.StreamUrl = fmt.Sprintf("%s/%s", MEDIAMTX_WEBRTC_URL, path.Name)
-	} else {
-		path.StreamUrl = fmt.Sprintf("%s/%s", MEDIAMTX_HLS_URL, path.Name)
-	}
-
-	// Pretty Name & Path
-	x := strings.Split(path.Name, "/")
-	for i := 0; i < len(x); i++ {
-		if len(x[i]) == 0 {
-			continue
+	if path.Ready {
+		if path.Source.Type == "webRTCSession" {
+			path.Player = "webrtc"
+			path.PlayerUrl = path.StreamWebRTC + "/"
+		} else {
+			path.Player = "hls"
+			path.PlayerUrl = path.StreamHls + "/index.m3u8"
 		}
-		x[i] = strings.ToUpper(string(x[i][0])) + x[i][1:] // only first letter upper case
-	}
-	if len(x) > 1 {
-		path.PrettyName = x[len(x)-1]
-		path.PathName = strings.Join(x[:len(x)-1], "/")
-	} else {
-		path.PrettyName = x[0]
-		path.PathName = "" // no path / using root path
 	}
 
-	if strings.Contains(path.PrettyName, "_") {
-		x := strings.Split(path.PrettyName, "_")
-		for i := 0; i < len(x); i++ {
-			if len(x[i]) == 0 {
-				continue
-			}
-			x[i] = strings.ToUpper(string(x[i][0])) + x[i][1:] // only first letter upper case
-		}
-		path.PrettyName = strings.Join(x, " ")
-	}
-
-	return path
+	path.PathName, path.PrettyName = prettyNames(path.Name)
 }
 
-// sortPaths takes in a list of paths and then first sorts them by the root path, then sub path and then by the name
-func sortPaths(paths []Path) []Path {
-	// Sort the paths by the PathName and then by the Name
-	sort.Slice(paths, func(i, j int) bool {
-		if paths[i].PathName == paths[j].PathName {
-			return paths[i].PrettyName < paths[j].PrettyName
-		}
-		return paths[i].PathName < paths[j].PathName
-	})
-	return paths
+func streamURL(base, name string) string {
+	if base == "" {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/" + name
+}
+
+// escapePath escapes a path name for use in a URL, keeping the slashes
+func escapePath(name string) string {
+	return (&url.URL{Path: name}).EscapedPath()
+}
+
+// prettyNames splits a path name into the parent path, which is empty for root paths, and a display name
+func prettyNames(name string) (parent, pretty string) {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		parts[i] = upperFirst(parts[i])
+	}
+	last := len(parts) - 1
+
+	words := strings.Split(parts[last], "_")
+	for i := range words {
+		words[i] = upperFirst(words[i])
+	}
+	return strings.Join(parts[:last], "/"), strings.Join(words, " ")
+}
+
+// upperFirst upper cases the first letter, MediaMTX only allows ASCII in path names
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// String describes the track, for example "H264 1920x1080" or "Opus 2ch"
+func (t PathTrack) String() string {
+	s := t.Codec
+	if t.Props == nil {
+		return s
+	}
+	if t.Props.Width > 0 && t.Props.Height > 0 {
+		s += fmt.Sprintf(" %dx%d", t.Props.Width, t.Props.Height)
+	}
+	if t.Props.SampleRate > 0 {
+		s += fmt.Sprintf(" %gkHz", float64(t.Props.SampleRate)/1000)
+	}
+	if t.Props.ChannelCount > 0 {
+		s += fmt.Sprintf(" %dch", t.Props.ChannelCount)
+	}
+	return s
 }
 
 // Recording API functions
 
-func getMediamtxRecordings(client *http.Client, page, itemsPerPage int) (RecordingList, error) {
-	data := RecordingList{}
+// getMediamtxRecordings returns the paths that have recordings. /v3/recordings/list opens
+// every segment to get its duration, which can take minutes, so it is only used when
+// the server is too old for the includeRecordings option (before v1.23).
+func getMediamtxRecordings(ctx context.Context, client *http.Client) ([]Recording, error) {
+	info, err := getMediamtxInfo(ctx, client)
+	if err != nil && !errors.Is(err, errNotFound) {
+		return nil, err
+	}
 
-	host := MEDIAMTX_API_URL + ":" + MEDIAMTX_API_PORT
-	url := fmt.Sprintf("%s/v3/recordings/list?page=%d&itemsPerPage=%d", host, page, itemsPerPage)
-	req, err := http.NewRequest("GET", url, nil)
+	var recordings []Recording
+	if supportsIncludeRecordings(info.Version) {
+		recordings, err = findRecordings(ctx, client)
+	} else {
+		recordings, err = getList[Recording](ctx, client, "/v3/recordings/list", "")
+	}
 	if err != nil {
-		return data, err
+		return nil, err
 	}
 
-	if MEDIAMTX_USERNAME != "" || MEDIAMTX_PASSWORD != "" {
-		req.SetBasicAuth(MEDIAMTX_USERNAME, MEDIAMTX_PASSWORD)
+	for i := range recordings {
+		formatRecordingData(&recordings[i])
 	}
-
-	req.Header.Add("Accept", "application/json")
-	req.Header.Add("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return data, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return data, fmt.Errorf("MediaMTX API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return data, err
-	}
-
-	// log.Infof("Raw recordings response: %s", string(respBody))
-
-	err = json.Unmarshal(respBody, &data)
-	if err != nil {
-		return data, err
-	}
-
-	for i, rec := range data.Items {
-		data.Items[i] = formatRecordingData(rec)
-	}
-
-	data.Items = sortRecordings(data.Items)
-
-	return data, nil
+	slices.SortFunc(recordings, func(a, b Recording) int {
+		return cmp.Or(cmp.Compare(a.PathName, b.PathName), cmp.Compare(a.PrettyName, b.PrettyName), cmp.Compare(a.Name, b.Name))
+	})
+	return recordings, nil
 }
 
-func getPlaybackSegments(client *http.Client, pathName string) ([]PlaybackSegment, error) {
+func supportsIncludeRecordings(version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "v%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 1 || (major == 1 && minor >= 23)
+}
+
+// findRecordings compares the active paths with the list that includes recordings.
+// The difference has recordings for sure, but MediaMTX does not tell which of the
+// active paths have some, so those are checked one by one.
+func findRecordings(ctx context.Context, client *http.Client) ([]Recording, error) {
+	active, err := getList[Path](ctx, client, "/v3/paths/list", "")
+	if err != nil {
+		return nil, err
+	}
+	all, err := getList[Path](ctx, client, "/v3/paths/list?includeRecordings=true", "")
+	if err != nil {
+		return nil, err
+	}
+
+	isActive := map[string]bool{}
+	for _, path := range active {
+		isActive[path.Name] = true
+	}
+
+	found := make([]*Recording, len(all))
+	limit := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, path := range all {
+		if !isActive[path.Name] || (path.Recording != nil && *path.Recording) {
+			found[i] = &Recording{Name: path.Name}
+			continue
+		}
+
+		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
+
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			recording := Recording{}
+			err := mediamtxAPIRequest(ctx, client, "/v3/recordings/get/"+escapePath(path.Name), &recording)
+			switch {
+			case err == nil && len(recording.Segments) > 0:
+				found[i] = &recording
+			case errors.Is(err, context.DeadlineExceeded):
+				// Paths without recordings answer right away, so there is something to scan
+				found[i] = &Recording{Name: path.Name}
+			case err != nil:
+				log.Debugf("Checking recordings of %s: %s", path.Name, err)
+			}
+		})
+	}
+	wg.Wait()
+
+	var recordings []Recording
+	for _, recording := range found {
+		if recording != nil {
+			recordings = append(recordings, *recording)
+		}
+	}
+	return recordings, ctx.Err()
+}
+
+func getMediamtxRecording(ctx context.Context, client *http.Client, name string) (Recording, error) {
+	recording := Recording{}
+	if err := mediamtxAPIRequest(ctx, client, "/v3/recordings/get/"+escapePath(name), &recording); err != nil {
+		return recording, err
+	}
+	formatRecordingData(&recording)
+	return recording, nil
+}
+
+func getPlaybackSegments(ctx context.Context, client *http.Client, pathName string) ([]PlaybackSegment, error) {
 	if MEDIAMTX_PLAYBACK_URL == "" {
 		return nil, nil
 	}
 
-	url := fmt.Sprintf("%s/list?path=%s", MEDIAMTX_PLAYBACK_URL, pathName)
-	req, err := http.NewRequest("GET", url, nil)
+	listURL := fmt.Sprintf("%s/list?path=%s", MEDIAMTX_PLAYBACK_URL, url.QueryEscape(pathName))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -278,15 +399,13 @@ func getPlaybackSegments(client *http.Client, pathName string) ([]PlaybackSegmen
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Playback server returned status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("playback server returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-
-	// log.Infof("Raw recordings response: %s", string(respBody))
 
 	var segments []PlaybackSegment
 	err = json.Unmarshal(respBody, &segments)
@@ -295,8 +414,13 @@ func getPlaybackSegments(client *http.Client, pathName string) ([]PlaybackSegmen
 	}
 
 	for i, seg := range segments {
-		segments[i].StartStr = seg.Start.Format("2006-01-02 15:04:05")
-		segments[i].StartRFC = seg.Start.UTC().Format(time.RFC3339)
+		segments[i].StartStr = seg.Start.Format(timeFormat)
+		segments[i].PlayUrl = fmt.Sprintf("%s/get?%s", MEDIAMTX_PLAYBACK_URL, url.Values{
+			"path":     {pathName},
+			"start":    {seg.Start.UTC().Format(time.RFC3339Nano)},
+			"duration": {fmt.Sprintf("%f", seg.Duration)},
+			"format":   {"fmp4"},
+		}.Encode())
 
 		totalSeconds := int(seg.Duration)
 		hours := totalSeconds / 3600
@@ -314,54 +438,14 @@ func getPlaybackSegments(client *http.Client, pathName string) ([]PlaybackSegmen
 	return segments, nil
 }
 
-func formatRecordingData(rec Recording) Recording {
-	rec.ID = strings.ReplaceAll(rec.Name, "/", "-")
+func formatRecordingData(rec *Recording) {
 	rec.SegmentCount = len(rec.Segments)
+	rec.PathName, rec.PrettyName = prettyNames(rec.Name)
 
-	// Pretty Name & Path (same logic as formatPathData)
-	x := strings.Split(rec.Name, "/")
-	for i := 0; i < len(x); i++ {
-		if len(x[i]) == 0 {
-			continue
-		}
-		x[i] = strings.ToUpper(string(x[i][0])) + x[i][1:]
-	}
-	if len(x) > 1 {
-		rec.PrettyName = x[len(x)-1]
-		rec.PathName = strings.Join(x[:len(x)-1], "/")
-	} else {
-		rec.PrettyName = x[0]
-		rec.PathName = ""
-	}
-
-	if strings.Contains(rec.PrettyName, "_") {
-		parts := strings.Split(rec.PrettyName, "_")
-		for i := 0; i < len(parts); i++ {
-			if len(parts[i]) == 0 {
-				continue
-			}
-			parts[i] = strings.ToUpper(string(parts[i][0])) + parts[i][1:]
-		}
-		rec.PrettyName = strings.Join(parts, " ")
-	}
-
-	// Segment timestamps
 	if len(rec.Segments) > 0 {
-		rec.OldestSegment = rec.Segments[0].Start.Format("2006-01-02 15:04:05")
-		rec.NewestSegment = rec.Segments[len(rec.Segments)-1].Start.Format("2006-01-02 15:04:05")
+		rec.OldestSegment = rec.Segments[0].Start.Format(timeFormat)
+		rec.NewestSegment = rec.Segments[len(rec.Segments)-1].Start.Format(timeFormat)
 	}
-
-	return rec
-}
-
-func sortRecordings(recordings []Recording) []Recording {
-	sort.Slice(recordings, func(i, j int) bool {
-		if recordings[i].PathName == recordings[j].PathName {
-			return recordings[i].PrettyName < recordings[j].PrettyName
-		}
-		return recordings[i].PathName < recordings[j].PathName
-	})
-	return recordings
 }
 
 func groupRecordings(recordings []Recording) []RecordingGroup {
@@ -394,7 +478,9 @@ func groupRecordings(recordings []Recording) []RecordingGroup {
 // GeoIP cache
 var (
 	geoCache   = make(map[string]GeoIPResult)
-	geoCacheMu sync.RWMutex
+	geoRetryAt time.Time
+	geoCacheMu sync.Mutex
+	geoIPURL   = "http://ip-api.com/batch?fields=status,country,countryCode,query"
 )
 
 // extractIP strips the port from a remoteAddr string (e.g., "1.2.3.4:5678" -> "1.2.3.4")
@@ -406,88 +492,76 @@ func extractIP(remoteAddr string) string {
 	return host
 }
 
-// lookupGeoIP does a batch GeoIP lookup via ip-api.com for any IPs not already cached.
+// isPublicIP tells if an address can be located, the others never leave the server
+func isPublicIP(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.IsGlobalUnicast() && !addr.Unmap().IsPrivate()
+}
+
+// lookupGeoIP does a GeoIP lookup via ip-api.com for any public IPs not already cached.
 // It returns a map from IP to GeoIPResult.
-func lookupGeoIP(client *http.Client, ips []string) map[string]GeoIPResult {
-	result := make(map[string]GeoIPResult)
+func lookupGeoIP(ctx context.Context, client *http.Client, ips []string) map[string]GeoIPResult {
+	geoCacheMu.Lock()
+	defer geoCacheMu.Unlock()
 
-	// Collect unique IPs that need lookup
 	var toLookup []string
-	seen := make(map[string]bool)
-
-	geoCacheMu.RLock()
 	for _, ip := range ips {
-		if ip == "" || seen[ip] {
-			continue
-		}
-		seen[ip] = true
-		if cached, ok := geoCache[ip]; ok {
-			result[ip] = cached
-		} else {
+		if _, cached := geoCache[ip]; !cached && isPublicIP(ip) {
 			toLookup = append(toLookup, ip)
 		}
 	}
-	geoCacheMu.RUnlock()
 
-	if len(toLookup) == 0 {
-		return result
+	if time.Now().After(geoRetryAt) {
+		// ip-api.com allows up to 100 IPs per batch
+		for batch := range slices.Chunk(toLookup, 100) {
+			results, err := requestGeoIP(ctx, client, batch)
+			if err != nil {
+				// Most likely the rate limit, which is counted per minute
+				log.Debugf("GeoIP lookup failed: %s", err)
+				geoRetryAt = time.Now().Add(time.Minute)
+				break
+			}
+			// Also keep the failed ones, asking again does not help
+			for _, r := range results {
+				geoCache[r.Query] = r
+			}
+		}
 	}
 
-	// Build batch request (ip-api.com allows up to 100 per batch)
-	type batchQuery struct {
-		Query  string `json:"query"`
-		Fields string `json:"fields"`
+	result := make(map[string]GeoIPResult)
+	for _, ip := range ips {
+		if cached, ok := geoCache[ip]; ok && cached.Status == "success" {
+			result[ip] = cached
+		}
 	}
-	batch := make([]batchQuery, 0, len(toLookup))
-	for _, ip := range toLookup {
-		batch = append(batch, batchQuery{
-			Query:  ip,
-			Fields: "status,country,countryCode,query",
-		})
-	}
+	return result
+}
 
-	body, err := json.Marshal(batch)
+func requestGeoIP(ctx context.Context, client *http.Client, ips []string) ([]GeoIPResult, error) {
+	body, err := json.Marshal(ips)
 	if err != nil {
-		return result
+		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", "http://ip-api.com/batch?fields=status,country,countryCode,query", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, geoIPURL, bytes.NewReader(body))
 	if err != nil {
-		return result
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return result
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return result
-	}
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return result
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	var results []GeoIPResult
-	if err := json.Unmarshal(respBody, &results); err != nil {
-		return result
-	}
-
-	// Update cache and result map
-	geoCacheMu.Lock()
-	for _, r := range results {
-		if r.Status == "success" {
-			geoCache[r.Query] = r
-			result[r.Query] = r
-		}
-	}
-	geoCacheMu.Unlock()
-
-	return result
+	err = json.NewDecoder(resp.Body).Decode(&results)
+	return results, err
 }
 
 // collectRemoteIPs extracts unique IPs from all connection types
@@ -625,8 +699,8 @@ func applyGeoData(
 	for _, code := range countryOrder {
 		summaries = append(summaries, *countryCount[code])
 	}
-	sort.Slice(summaries, func(i, j int) bool {
-		return summaries[i].Count > summaries[j].Count
+	slices.SortFunc(summaries, func(a, b CountrySummary) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Country, b.Country))
 	})
 
 	return summaries
@@ -650,43 +724,9 @@ func formatBytes(b uint64) string {
 	}
 }
 
-func mediamtxAPIRequest(client *http.Client, endpoint string, target interface{}) error {
-	host := MEDIAMTX_API_URL + ":" + MEDIAMTX_API_PORT
-	url := host + endpoint
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return err
-	}
-
-	if MEDIAMTX_USERNAME != "" || MEDIAMTX_PASSWORD != "" {
-		req.SetBasicAuth(MEDIAMTX_USERNAME, MEDIAMTX_PASSWORD)
-	}
-
-	req.Header.Add("Accept", "application/json")
-	req.Header.Add("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("MediaMTX API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-
-	return json.Unmarshal(respBody, target)
-}
-
-func getMediamtxInfo(client *http.Client) (ServerInfo, error) {
+func getMediamtxInfo(ctx context.Context, client *http.Client) (ServerInfo, error) {
 	data := ServerInfo{}
-	err := mediamtxAPIRequest(client, "/v3/info", &data)
+	err := mediamtxAPIRequest(ctx, client, "/v3/info", &data)
 	if err != nil {
 		return data, err
 	}
@@ -711,153 +751,106 @@ func getMediamtxInfo(client *http.Client) (ServerInfo, error) {
 	return data, nil
 }
 
-func getMediamtxHLSMuxers(client *http.Client, page, itemsPerPage int) (HLSMuxerList, error) {
-	data := HLSMuxerList{}
-	endpoint := fmt.Sprintf("/v3/hlsmuxers/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
-	}
+// Monitoring holds the sessions and connections of all protocols
+type Monitoring struct {
+	WebRTC      []WebRTCSession
+	RTSP        []RTSPSession // including RTSPS
+	RTMP        []RTMPConn    // including RTMPS
+	SRT         []SRTConn
+	MoQ         []MoQSession
+	HLSMuxers   []HLSMuxer
+	HLSSessions []HLSSession
+}
 
-	for i, muxer := range data.Items {
-		data.Items[i].BytesSentStr = formatBytes(muxer.BytesSent)
-		if t, e := time.Parse(time.RFC3339Nano, muxer.Created); e == nil {
-			data.Items[i].CreatedStr = t.Format("2006-01-02 15:04:05")
+// getMediamtxMonitoring fetches the lists of all protocols at the same time.
+// Protocols that fail or are disabled on the server stay empty.
+func getMediamtxMonitoring(ctx context.Context, client *http.Client) Monitoring {
+	var data Monitoring
+	var rtsps []RTSPSession
+	var rtmps []RTMPConn
+
+	var wg sync.WaitGroup
+	fetchList(&wg, ctx, client, &data.WebRTC, "/v3/webrtc/sessions/list", "/v3/webrtcsessions/list")
+	fetchList(&wg, ctx, client, &data.RTSP, "/v3/rtsp/sessions/list", "/v3/rtspsessions/list")
+	fetchList(&wg, ctx, client, &rtsps, "/v3/rtsps/sessions/list", "/v3/rtspssessions/list")
+	fetchList(&wg, ctx, client, &data.RTMP, "/v3/rtmp/conns/list", "/v3/rtmpconns/list")
+	fetchList(&wg, ctx, client, &rtmps, "/v3/rtmps/conns/list", "/v3/rtmpsconns/list")
+	fetchList(&wg, ctx, client, &data.SRT, "/v3/srt/conns/list", "/v3/srtconns/list")
+	fetchList(&wg, ctx, client, &data.MoQ, "/v3/moq/sessions/list", "/v3/moqsessions/list")
+	fetchList(&wg, ctx, client, &data.HLSMuxers, "/v3/hls/muxers/list", "/v3/hlsmuxers/list")
+	fetchList(&wg, ctx, client, &data.HLSSessions, "/v3/hls/sessions/list", "/v3/hlssessions/list")
+	wg.Wait()
+
+	data.RTSP = append(data.RTSP, rtsps...)
+	data.RTMP = append(data.RTMP, rtmps...)
+	data.format()
+	return data
+}
+
+func fetchList[T any](wg *sync.WaitGroup, ctx context.Context, client *http.Client, target *[]T, endpoint, legacyEndpoint string) {
+	wg.Go(func() {
+		items, err := getList[T](ctx, client, endpoint, legacyEndpoint)
+		if errors.Is(err, errNotFound) {
+			log.Debugf("Skipping %s, the protocol is probably disabled", endpoint)
+		} else if err != nil {
+			log.Errorf("Error getting %s: %s", endpoint, err)
 		}
-		if t, e := time.Parse(time.RFC3339Nano, muxer.LastRequest); e == nil {
-			data.Items[i].LastRequestStr = t.Format("2006-01-02 15:04:05")
-		}
-	}
-
-	return data, nil
+		*target = items
+	})
 }
 
-func getMediamtxRTSPSessions(client *http.Client, page, itemsPerPage int) (RTSPSessionList, error) {
-	data := RTSPSessionList{}
-	endpoint := fmt.Sprintf("/v3/rtspsessions/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
+// format derives the display strings, falling back to the names that were used before MediaMTX v1.17
+func (m *Monitoring) format() {
+	for i := range m.WebRTC {
+		s := &m.WebRTC[i]
+		s.InboundBytes = cmp.Or(s.InboundBytes, s.LegacyBytesReceived)
+		s.OutboundBytes = cmp.Or(s.OutboundBytes, s.LegacyBytesSent)
+		s.PacketsLost = cmp.Or(s.PacketsLost, s.LegacyPacketsLost)
+		s.BytesReceivedStr = formatBytes(s.InboundBytes)
+		s.BytesSentStr = formatBytes(s.OutboundBytes)
+		s.JitterStr = fmt.Sprintf("%.2f ms", cmp.Or(s.Jitter, s.LegacyJitter))
 	}
-
-	for i, sess := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(sess.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(sess.BytesSent)
-		data.Items[i].RTPPacketsJitterStr = fmt.Sprintf("%.2f ms", sess.RTPPacketsJitter)
+	for i := range m.RTSP {
+		s := &m.RTSP[i]
+		s.InboundBytes = cmp.Or(s.InboundBytes, s.LegacyBytesReceived)
+		s.OutboundBytes = cmp.Or(s.OutboundBytes, s.LegacyBytesSent)
+		s.PacketsReceived = cmp.Or(s.PacketsReceived, s.LegacyPacketsReceived)
+		s.Transport = cmp.Or(s.Transport, s.LegacyTransport)
+		s.BytesReceivedStr = formatBytes(s.InboundBytes)
+		s.BytesSentStr = formatBytes(s.OutboundBytes)
 	}
-
-	return data, nil
-}
-
-func getMediamtxRTMPConns(client *http.Client, page, itemsPerPage int) (RTMPConnList, error) {
-	data := RTMPConnList{}
-	endpoint := fmt.Sprintf("/v3/rtmpconns/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
+	for i := range m.RTMP {
+		c := &m.RTMP[i]
+		c.InboundBytes = cmp.Or(c.InboundBytes, c.LegacyBytesReceived)
+		c.OutboundBytes = cmp.Or(c.OutboundBytes, c.LegacyBytesSent)
+		c.BytesReceivedStr = formatBytes(c.InboundBytes)
+		c.BytesSentStr = formatBytes(c.OutboundBytes)
 	}
-
-	for i, conn := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(conn.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(conn.BytesSent)
+	for i := range m.SRT {
+		c := &m.SRT[i]
+		c.BytesReceivedStr = formatBytes(c.BytesReceived)
+		c.BytesSentStr = formatBytes(c.BytesSent)
+		c.RTTStr = fmt.Sprintf("%.1f ms", c.MsRTT)
+		c.ReceiveRateStr = fmt.Sprintf("%.2f Mbps", c.MbpsReceiveRate)
+		c.SendRateStr = fmt.Sprintf("%.2f Mbps", c.MbpsSendRate)
+		c.LinkCapacityStr = fmt.Sprintf("%.2f Mbps", c.MbpsLinkCapacity)
+		c.LossRateStr = fmt.Sprintf("%.2f%%", c.PacketsReceivedLossRate)
 	}
-
-	return data, nil
-}
-
-func getMediamtxSRTConns(client *http.Client, page, itemsPerPage int) (SRTConnList, error) {
-	data := SRTConnList{}
-	endpoint := fmt.Sprintf("/v3/srtconns/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
+	for i := range m.MoQ {
+		s := &m.MoQ[i]
+		s.BytesReceivedStr = formatBytes(s.InboundBytes)
+		s.BytesSentStr = formatBytes(s.OutboundBytes)
 	}
-
-	for i, conn := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(conn.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(conn.BytesSent)
-		data.Items[i].RTTStr = fmt.Sprintf("%.1f ms", conn.MsRTT)
-		data.Items[i].ReceiveRateStr = fmt.Sprintf("%.2f Mbps", conn.MbpsReceiveRate)
-		data.Items[i].SendRateStr = fmt.Sprintf("%.2f Mbps", conn.MbpsSendRate)
-		data.Items[i].LinkCapacityStr = fmt.Sprintf("%.2f Mbps", conn.MbpsLinkCapacity)
-		data.Items[i].LossRateStr = fmt.Sprintf("%.2f%%", conn.PacketsReceivedLossRate)
+	for i := range m.HLSMuxers {
+		h := &m.HLSMuxers[i]
+		h.OutboundBytes = cmp.Or(h.OutboundBytes, h.LegacyBytesSent)
+		h.BytesSentStr = formatBytes(h.OutboundBytes)
+		h.CreatedStr = h.Created.Format(timeFormat)
+		h.LastRequestStr = h.LastRequest.Format(timeFormat)
 	}
-
-	return data, nil
-}
-
-func getMediamtxHLSSessions(client *http.Client, page, itemsPerPage int) (HLSSessionList, error) {
-	data := HLSSessionList{}
-	endpoint := fmt.Sprintf("/v3/hlssessions/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
+	for i := range m.HLSSessions {
+		m.HLSSessions[i].BytesSentStr = formatBytes(m.HLSSessions[i].OutboundBytes)
 	}
-
-	for i, sess := range data.Items {
-		data.Items[i].BytesSentStr = formatBytes(sess.OutboundBytes)
-	}
-
-	return data, nil
-}
-
-func getMediamtxMoQSessions(client *http.Client, page, itemsPerPage int) (MoQSessionList, error) {
-	data := MoQSessionList{}
-	endpoint := fmt.Sprintf("/v3/moqsessions/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	return data, err
-}
-
-// getMediamtxRTSPSSessions fetches the TLS (RTSPS) session list, reusing RTSPSession.
-func getMediamtxRTSPSSessions(client *http.Client, page, itemsPerPage int) (RTSPSessionList, error) {
-	data := RTSPSessionList{}
-	endpoint := fmt.Sprintf("/v3/rtspssessions/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
-	}
-
-	for i, sess := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(sess.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(sess.BytesSent)
-		data.Items[i].RTPPacketsJitterStr = fmt.Sprintf("%.2f ms", sess.RTPPacketsJitter)
-	}
-
-	return data, nil
-}
-
-// getMediamtxRTMPSConns fetches the TLS (RTMPS) connection list, reusing RTMPConn.
-func getMediamtxRTMPSConns(client *http.Client, page, itemsPerPage int) (RTMPConnList, error) {
-	data := RTMPConnList{}
-	endpoint := fmt.Sprintf("/v3/rtmpsconns/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
-	}
-
-	for i, conn := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(conn.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(conn.BytesSent)
-	}
-
-	return data, nil
-}
-
-func getMediamtxWebRTCSessions(client *http.Client, page, itemsPerPage int) (WebRTCSessionList, error) {
-	data := WebRTCSessionList{}
-	endpoint := fmt.Sprintf("/v3/webrtcsessions/list?page=%d&itemsPerPage=%d", page, itemsPerPage)
-	err := mediamtxAPIRequest(client, endpoint, &data)
-	if err != nil {
-		return data, err
-	}
-
-	for i, sess := range data.Items {
-		data.Items[i].BytesReceivedStr = formatBytes(sess.BytesReceived)
-		data.Items[i].BytesSentStr = formatBytes(sess.BytesSent)
-		data.Items[i].RTPPacketsJitterStr = fmt.Sprintf("%.2f ms", sess.RTPPacketsJitter)
-	}
-
-	return data, nil
 }
 
 func buildStreamSummaries(
@@ -888,7 +881,7 @@ func buildStreamSummaries(
 			if sess.State == "read" {
 				s.WebRTCViewers++
 			}
-			s.TotalBytes += sess.BytesReceived + sess.BytesSent
+			s.TotalBytes += sess.InboundBytes + sess.OutboundBytes
 		}
 	}
 	for _, sess := range rtspSessions {
@@ -896,7 +889,7 @@ func buildStreamSummaries(
 			if sess.State == "read" {
 				s.RTSPViewers++
 			}
-			s.TotalBytes += sess.BytesReceived + sess.BytesSent
+			s.TotalBytes += sess.InboundBytes + sess.OutboundBytes
 		}
 	}
 	for _, conn := range rtmpConns {
@@ -904,13 +897,13 @@ func buildStreamSummaries(
 			if conn.State == "read" {
 				s.RTMPViewers++
 			}
-			s.TotalBytes += conn.BytesReceived + conn.BytesSent
+			s.TotalBytes += conn.InboundBytes + conn.OutboundBytes
 		}
 	}
 	// HLS muxers contribute cumulative per-path bandwidth (one muxer per path).
 	for _, muxer := range hlsMuxers {
 		if s, ok := summaryMap[muxer.Path]; ok {
-			s.TotalBytes += muxer.BytesSent
+			s.TotalBytes += muxer.OutboundBytes
 		}
 	}
 	// HLS viewer count comes from per-viewer sessions (v1.18.0+), which are more accurate.
@@ -932,6 +925,7 @@ func buildStreamSummaries(
 			if sess.State == "read" {
 				s.MoQViewers++
 			}
+			s.TotalBytes += sess.InboundBytes + sess.OutboundBytes
 		}
 	}
 

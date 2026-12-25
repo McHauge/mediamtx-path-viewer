@@ -1,52 +1,22 @@
 <!-- Recording count OOB update for navbar badge -->
-<span id="recording-count" hx-swap-oob="true">{{.ItemCount}} Recordings</span>
-
-<script>
-    function copyToClipboard(text) {
-        var copyFn;
-        if (window.isSecureContext && navigator.clipboard) {
-            copyFn = navigator.clipboard.writeText(text);
-        } else {
-            var textArea = document.createElement("textarea");
-            textArea.value = text;
-            document.body.appendChild(textArea);
-            textArea.focus();
-            textArea.select();
-            try { document.execCommand('copy'); } catch (e) {}
-            document.body.removeChild(textArea);
-            copyFn = Promise.resolve();
-        }
-
-        var toastHTML = '<div class="toast align-items-center text-bg-success border-0" role="alert" aria-live="assertive" aria-atomic="true">' +
-            '<div class="d-flex"><div class="toast-body">Copied to clipboard</div>' +
-            '<button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div></div>';
-        var container = document.getElementById('toastContainer');
-        container.insertAdjacentHTML('beforeend', toastHTML);
-        var toastEl = container.lastElementChild;
-        var toast = new bootstrap.Toast(toastEl, { delay: 2000 });
-        toast.show();
-        toastEl.addEventListener('hidden.bs.toast', function() { toastEl.remove(); });
-    }
-</script>
+<span class="badge bg-secondary" id="recording-count" hx-swap-oob="true">{{.ItemCount}} Recordings</span>
 
 {{if .Groups}}
     {{range .Groups}}
     <div class="stream-group">
-        <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#recgroup-{{.GroupName}}" aria-expanded="true">
-            <h5>
-                <span class="collapse-icon">&#9660;</span>
+        <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#recgroup-{{.GroupName}}" aria-controls="recgroup-{{.GroupName}}" aria-expanded="true">
+            <span class="collapse-icon">&#9660;</span>
                 {{.GroupName}}
                 <span class="badge bg-secondary">{{len .Recordings}}</span>
-            </h5>
-        </div>
+        </button></h2>
         <div class="collapse show" id="recgroup-{{.GroupName}}">
             <div class="row g-3">
                 {{range .Recordings}}
                 <div class="col-12 col-md-6 col-lg-4 col-xxl-3">
-                    <div class="card recording-card h-100"
-                         hx-get="{{$.BaseURL}}/recording-detail/{{.ID}}"
+                    <div class="card recording-card h-100" role="button" tabindex="0" hx-trigger="click, keydown[key=='Enter']"
+                         hx-get="{{$.BaseURL}}/recording-detail/{{.Name}}"
                          hx-target="#recordingDetailContent"
-                         hx-swap="innerHTML"
+                         hx-request='{"timeout": 130000}'
                          title="Click for details">
                         <!-- Recording Icon -->
                         <div class="recording-card-icon">
@@ -62,7 +32,7 @@
                             <div class="stream-info">
                                 <p class="stream-name mb-0">{{.PrettyName}}</p>
                                 <div class="stream-meta">
-                                    <span class="badge bg-secondary">{{.SegmentCount}} segments</span>
+                                    {{if .SegmentCount}}<span class="badge bg-secondary">{{.SegmentCount}} segments</span>{{end}}
                                 </div>
                             </div>
                             {{if (ne .NewestSegment "")}}

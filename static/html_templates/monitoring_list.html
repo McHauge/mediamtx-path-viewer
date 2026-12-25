@@ -1,8 +1,5 @@
 <!-- Monitoring status OOB update for navbar badge -->
-<span id="monitoring-status" hx-swap-oob="true">{{if .ServerInfo.Version}}{{.ServerInfo.Version}}{{else}}Offline{{end}}</span>
-
-<!-- Self-refreshing wrapper for auto-poll -->
-<div hx-get="{{.BaseURL}}/monitoring-list/" hx-trigger="every 10s" hx-target="#monitoring-content" hx-swap="innerHTML" data-auto-poll>
+<span class="badge bg-secondary" id="monitoring-status" hx-swap-oob="true">{{if .ServerInfo.Version}}{{.ServerInfo.Version}}{{else}}Offline{{end}}</span>
 
 <!-- System Overview -->
 <div class="row g-3 mb-4">
@@ -46,7 +43,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">WebRTC</div>
-                <div class="stat-value">{{.WebRTCCount}}</div>
+                <div class="stat-value">{{len .WebRTC}}</div>
             </div>
         </div>
     </div>
@@ -54,7 +51,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">RTSP</div>
-                <div class="stat-value">{{.RTSPCount}}</div>
+                <div class="stat-value">{{len .RTSP}}</div>
             </div>
         </div>
     </div>
@@ -62,7 +59,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">RTMP</div>
-                <div class="stat-value">{{.RTMPCount}}</div>
+                <div class="stat-value">{{len .RTMP}}</div>
             </div>
         </div>
     </div>
@@ -70,7 +67,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">HLS</div>
-                <div class="stat-value">{{.HLSCount}}</div>
+                <div class="stat-value">{{len .HLSMuxers}}</div>
             </div>
         </div>
     </div>
@@ -78,7 +75,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">SRT</div>
-                <div class="stat-value">{{.SRTCount}}</div>
+                <div class="stat-value">{{len .SRT}}</div>
             </div>
         </div>
     </div>
@@ -86,7 +83,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">MoQ</div>
-                <div class="stat-value">{{.MoQCount}}</div>
+                <div class="stat-value">{{len .MoQ}}</div>
             </div>
         </div>
     </div>
@@ -94,7 +91,7 @@
         <div class="card monitoring-stat-card">
             <div class="card-body text-center">
                 <div class="stat-label">HLS Viewers</div>
-                <div class="stat-value">{{.HLSSessionCount}}</div>
+                <div class="stat-value">{{len .HLSSessions}}</div>
             </div>
         </div>
     </div>
@@ -111,13 +108,11 @@
 <!-- Viewers by Country -->
 {{if .CountrySummaries}}
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#countrySummary" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#countrySummary" aria-controls="countrySummary" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             Viewers by Country
             <span class="badge bg-secondary">{{len .CountrySummaries}}</span>
-        </h5>
-    </div>
+        </button></h2>
     <div class="collapse show" id="countrySummary">
         <div class="row g-2">
             {{range .CountrySummaries}}
@@ -137,13 +132,11 @@
 
 <!-- Per-Stream Summary -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#perStreamSummary" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#perStreamSummary" aria-controls="perStreamSummary" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             Per-Stream Summary
             <span class="badge bg-secondary">{{len .StreamSummaries}}</span>
-        </h5>
-    </div>
+        </button></h2>
     <div class="collapse show" id="perStreamSummary">
         {{if .StreamSummaries}}
         <div class="table-responsive">
@@ -190,15 +183,13 @@
 
 <!-- WebRTC Sessions -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#webrtcTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#webrtcTable" aria-controls="webrtcTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             WebRTC Sessions
-            <span class="badge bg-secondary">{{len .WebRTCSessions}}</span>
-        </h5>
-    </div>
+            <span class="badge bg-secondary">{{len .WebRTC}}</span>
+        </button></h2>
     <div class="collapse show" id="webrtcTable">
-        {{if .WebRTCSessions}}
+        {{if .WebRTC}}
         <div class="table-responsive">
             <table class="table table-dark table-striped table-hover table-sm monitoring-table">
                 <thead>
@@ -215,7 +206,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {{range .WebRTCSessions}}
+                    {{range .WebRTC}}
                     <tr>
                         <td title="Local: {{.LocalCandidate}}&#10;Remote: {{.RemoteCandidate}}">{{.RemoteAddr}}</td>
                         <td>{{if .Country}}{{.Country}}{{else}}<span class="text-muted">-</span>{{end}}</td>
@@ -224,8 +215,8 @@
                         <td>{{if .User}}{{.User}}{{else}}<span class="text-muted">-</span>{{end}}</td>
                         <td>{{.BytesReceivedStr}}</td>
                         <td>{{.BytesSentStr}}</td>
-                        <td>{{.RTPPacketsLost}}</td>
-                        <td>{{.RTPPacketsJitterStr}}</td>
+                        <td>{{.PacketsLost}}</td>
+                        <td>{{.JitterStr}}</td>
                     </tr>
                     {{end}}
                 </tbody>
@@ -239,15 +230,13 @@
 
 <!-- RTSP Sessions -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#rtspTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#rtspTable" aria-controls="rtspTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             RTSP Sessions
-            <span class="badge bg-secondary">{{len .RTSPSessions}}</span>
-        </h5>
-    </div>
+            <span class="badge bg-secondary">{{len .RTSP}}</span>
+        </button></h2>
     <div class="collapse show" id="rtspTable">
-        {{if .RTSPSessions}}
+        {{if .RTSP}}
         <div class="table-responsive">
             <table class="table table-dark table-striped table-hover table-sm monitoring-table">
                 <thead>
@@ -264,7 +253,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {{range .RTSPSessions}}
+                    {{range .RTSP}}
                     <tr>
                         <td>{{.RemoteAddr}}</td>
                         <td>{{if .Country}}{{.Country}}{{else}}<span class="text-muted">-</span>{{end}}</td>
@@ -274,7 +263,7 @@
                         <td>{{if .Transport}}{{.Transport}}{{else}}<span class="text-muted">-</span>{{end}}</td>
                         <td>{{.BytesReceivedStr}}</td>
                         <td>{{.BytesSentStr}}</td>
-                        <td>{{.RTPPacketsReceived}}</td>
+                        <td>{{.PacketsReceived}}</td>
                     </tr>
                     {{end}}
                 </tbody>
@@ -288,15 +277,13 @@
 
 <!-- RTMP Connections -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#rtmpTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#rtmpTable" aria-controls="rtmpTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             RTMP Connections
-            <span class="badge bg-secondary">{{len .RTMPConns}}</span>
-        </h5>
-    </div>
+            <span class="badge bg-secondary">{{len .RTMP}}</span>
+        </button></h2>
     <div class="collapse show" id="rtmpTable">
-        {{if .RTMPConns}}
+        {{if .RTMP}}
         <div class="table-responsive">
             <table class="table table-dark table-striped table-hover table-sm monitoring-table">
                 <thead>
@@ -311,7 +298,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {{range .RTMPConns}}
+                    {{range .RTMP}}
                     <tr>
                         <td>{{.RemoteAddr}}</td>
                         <td>{{if .Country}}{{.Country}}{{else}}<span class="text-muted">-</span>{{end}}</td>
@@ -333,13 +320,11 @@
 
 <!-- HLS Muxers -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#hlsTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#hlsTable" aria-controls="hlsTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             HLS Muxers
             <span class="badge bg-secondary">{{len .HLSMuxers}}</span>
-        </h5>
-    </div>
+        </button></h2>
     <div class="collapse show" id="hlsTable">
         {{if .HLSMuxers}}
         <div class="table-responsive">
@@ -372,15 +357,13 @@
 
 <!-- SRT Connections -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#srtTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#srtTable" aria-controls="srtTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             SRT Connections
-            <span class="badge bg-secondary">{{len .SRTConns}}</span>
-        </h5>
-    </div>
+            <span class="badge bg-secondary">{{len .SRT}}</span>
+        </button></h2>
     <div class="collapse show" id="srtTable">
-        {{if .SRTConns}}
+        {{if .SRT}}
         <div class="table-responsive">
             <table class="table table-dark table-striped table-hover table-sm monitoring-table">
                 <thead>
@@ -399,7 +382,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {{range .SRTConns}}
+                    {{range .SRT}}
                     <tr>
                         <td>{{.RemoteAddr}}</td>
                         <td>{{if .Country}}{{.Country}}{{else}}<span class="text-muted">-</span>{{end}}</td>
@@ -425,13 +408,11 @@
 
 <!-- HLS Sessions -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#hlsSessionTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#hlsSessionTable" aria-controls="hlsSessionTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             HLS Sessions
             <span class="badge bg-secondary">{{len .HLSSessions}}</span>
-        </h5>
-    </div>
+        </button></h2>
     <div class="collapse show" id="hlsSessionTable">
         {{if .HLSSessions}}
         <div class="table-responsive">
@@ -468,15 +449,13 @@
 
 <!-- MoQ Sessions -->
 <div class="stream-group mb-4">
-    <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#moqTable" aria-expanded="true">
-        <h5>
+    <h2 class="m-0"><button type="button" class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#moqTable" aria-controls="moqTable" aria-expanded="true">
             <span class="collapse-icon">&#9660;</span>
             MoQ Sessions
-            <span class="badge bg-secondary">{{len .MoQSessions}}</span>
-        </h5>
-    </div>
+            <span class="badge bg-secondary">{{len .MoQ}}</span>
+        </button></h2>
     <div class="collapse show" id="moqTable">
-        {{if .MoQSessions}}
+        {{if .MoQ}}
         <div class="table-responsive">
             <table class="table table-dark table-striped table-hover table-sm monitoring-table">
                 <thead>
@@ -485,15 +464,21 @@
                         <th>Country</th>
                         <th>State</th>
                         <th>Path</th>
+                        <th>User</th>
+                        <th>Received</th>
+                        <th>Sent</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {{range .MoQSessions}}
+                    {{range .MoQ}}
                     <tr>
                         <td>{{.RemoteAddr}}</td>
                         <td>{{if .Country}}{{.Country}}{{else}}<span class="text-muted">-</span>{{end}}</td>
                         <td><span class="badge {{if eq .State "read"}}bg-success{{else if eq .State "publish"}}bg-warning{{else}}bg-secondary{{end}}">{{.State}}</span></td>
                         <td><code>{{.Path}}</code></td>
+                        <td>{{if .User}}{{.User}}{{else}}<span class="text-muted">-</span>{{end}}</td>
+                        <td>{{.BytesReceivedStr}}</td>
+                        <td>{{.BytesSentStr}}</td>
                     </tr>
                     {{end}}
                 </tbody>
@@ -505,4 +490,3 @@
     </div>
 </div>
 
-</div><!-- end auto-poll wrapper -->

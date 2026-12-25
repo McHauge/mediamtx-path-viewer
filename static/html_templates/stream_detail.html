@@ -1,39 +1,13 @@
 <!-- Modal title OOB update -->
 <h5 class="modal-title" id="streamDetailModalLabel" hx-swap-oob="true">{{if .IsRecording}}<span class="recording-indicator" title="Recording">&#9679;</span> {{end}}{{if (ne .PathName "")}}{{.PathName}} / {{end}}{{.PrettyName}}</h5>
 
-<!-- Video Player -->
-{{if (eq .Ready true)}}
-    {{if (eq .Source.Type "webRTCSession")}}
+<!-- Video Player, filled by app.js -->
+<div data-path="{{.Name}}" data-player="{{.Player}}" data-src="{{.PlayerUrl}}">
     <div class="video-container">
-        <iframe src="{{.StreamUrl}}" scrolling="no" allowfullscreen></iframe>
+        <div class="player"></div>
+        <div class="player-offline text-body-secondary">Stream not ready</div>
     </div>
-    {{else}}
-    <div class="video-container">
-        <video id="detail-{{.ID}}" controls></video>
-    </div>
-    <script>
-        (function() {
-            var video = document.getElementById('detail-{{.ID}}');
-            if (!video) return;
-            video.muted = true;
-            video.setAttribute("playsinline", "");
-            if (Hls.isSupported()) {
-                var hls = new Hls();
-                hls.loadSource('{{.StreamUrl}}/index.m3u8');
-                hls.attachMedia(video);
-                hls.on(Hls.Events.MANIFEST_PARSED, function() { video.play(); });
-            } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-                video.src = '{{.StreamUrl}}/index.m3u8';
-                video.addEventListener('loadedmetadata', function() { video.play(); });
-            }
-        })();
-    </script>
-    {{end}}
-{{else}}
-<div class="video-container d-flex align-items-center justify-content-center">
-    <span class="text-muted">Stream not ready</span>
 </div>
-{{end}}
 
 <!-- Metadata -->
 <dl class="detail-meta row mt-3 mb-2">
@@ -42,6 +16,9 @@
     <dd class="col-sm-8"><span class="badge bg-info badge-source">{{.Source.Type}}</span></dd>
     {{end}}
 
+    <dt class="col-sm-4">Status</dt>
+    <dd class="col-sm-8">{{if eq .Status "live"}}Live{{else if eq .Status "standby"}}Standby, no publisher connected{{else if eq .Status "idle"}}Idle, the source is not delivering video{{else}}Offline{{end}}</dd>
+
     <dt class="col-sm-4">Recording</dt>
     <dd class="col-sm-8">
         {{if .IsRecording}}<span class="recording-indicator">&#9679;</span> Active{{else}}<span class="text-muted">Not recording</span>{{end}}
@@ -49,9 +26,7 @@
 
     <dt class="col-sm-4">Viewers</dt>
     <dd class="col-sm-8">
-        <span hx-get="{{.BaseURL}}/viewCount/{{.ID}}" hx-trigger="every 5s" hx-target="#detailViewCount_{{.ID}}">
-            <span id="detailViewCount_{{.ID}}">{{.TotalReaders}}</span>
-        </span>
+        <span hx-get="{{.BaseURL}}/viewCount/{{.Name}}" hx-trigger="every 5s [shouldPoll()]">{{.TotalReaders}}</span>
     </dd>
 
     {{if (ne .ReadyTimeStr "")}}
@@ -84,12 +59,15 @@
     <a class="btn btn-outline-primary btn-sm" href="{{.StreamMoq}}/?muted=false&autoplay=true" target="_blank">MoQ Stream</a>
     {{end}}
     {{if (ne .StreamRtmp "")}}
-    <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamRtmp}}')">Copy RTMP URL</button>
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamRtmp}}">Copy RTMP URL</button>
     {{end}}
     {{if (ne .StreamRtsp "")}}
-    <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamRtsp}}')">Copy RTSP URL</button>
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamRtsp}}">Copy RTSP URL</button>
     {{end}}
     {{if (ne .StreamSrt "")}}
-    <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamSrt}}')">Copy SRT URL</button>
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamSrt}}">Copy SRT URL</button>
+    {{end}}
+    {{if (ne .StreamHls "")}}
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamHls}}/index.m3u8">Copy M3U8 URL</button>
     {{end}}
 </div>

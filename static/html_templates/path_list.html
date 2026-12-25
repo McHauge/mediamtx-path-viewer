@@ -1,156 +1,54 @@
-<!-- Stream count OOB update for navbar badge -->
-<span id="stream-count" hx-swap-oob="true">{{.ItemCount}} Streams</span>
+{{range .Groups}}
+<div class="stream-group" data-group="{{.GroupName}}">
+    <h2 class="m-0"><button type="button" class="stream-group-header collapsed" data-bs-toggle="collapse" data-bs-target="#group-{{.GroupName}}" aria-controls="group-{{.GroupName}}" aria-expanded="false">
+        <span class="collapse-icon">&#9660;</span>
+        {{.GroupName}}
+        <span class="badge bg-secondary group-count"></span>
+    </button></h2>
+    <!-- Closed at first, players only run while their category is open -->
+    <div class="collapse" id="group-{{.GroupName}}">
+        <div class="row g-3 pb-1">
+            {{range .Paths}}
+            <div class="col-12 col-md-6 col-lg-4 col-xxl-3" data-path="{{.Name}}" data-status="{{.Status}}" data-player="{{.Player}}" data-src="{{.PlayerUrl}}" data-bytes="{{.InboundBytes}}">
+                <div class="card stream-card h-100">
+                    <!-- Video Player, filled by app.js -->
+                    <div class="video-container">
+                        <div class="player"></div>
+                        <div class="player-offline text-body-secondary">Stream not ready</div>
+                    </div>
 
-<script>
-    function setupPlayer(videoId, streamUrl) {
-        const video = document.getElementById(videoId);
-        if (!video) return;
-        video.muted = true;
-        video.setAttribute("playsinline", "");
-        if (Hls.isSupported()) {
-            const hls = new Hls();
-            hls.loadSource(streamUrl);
-            hls.attachMedia(video);
-            hls.on(Hls.Events.MANIFEST_PARSED, function() {
-                video.play();
-            });
-        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-            video.src = streamUrl;
-            video.addEventListener('loadedmetadata', function() {
-                video.play();
-            });
-        }
-    }
+                    <!-- Stream Info (opens the modal) -->
+                    <button type="button" class="card-body stream-info py-2 px-3" title="Click for details"
+                            hx-get="{{$.BaseURL}}/stream-detail/{{.Name}}" hx-target="#streamDetailContent" data-part="info">
+                        <span class="stream-name">
+                            {{if .IsRecording}}<span class="recording-indicator" title="Recording">&#9679;</span> {{end}}{{.PrettyName}}
+                        </span>
+                        <span class="stream-meta">
+                            {{if eq .Status "standby"}}<span class="badge text-bg-warning" title="No publisher connected, MediaMTX is showing its placeholder video">Standby</span>{{end}}
+                            {{if eq .Status "idle"}}<span class="badge bg-secondary" title="The source is not delivering video. On-demand sources start when someone watches them">Idle</span>{{end}}
+                            {{if eq .Status "offline"}}<span class="badge bg-secondary">Offline</span>{{end}}
+                            {{if .Source.Type}}<span class="badge bg-info badge-source">{{.Source.Type}}</span>{{end}}
+                            {{if .Player}}<span class="bitrate"></span>{{end}}
+                            <span>Viewers: {{.TotalReaders}}</span>
+                        </span>
+                    </button>
 
-    function copyToClipboard(text) {
-        var copyFn;
-        if (window.isSecureContext && navigator.clipboard) {
-            copyFn = navigator.clipboard.writeText(text);
-        } else {
-            // Fallback for non-HTTPS
-            var textArea = document.createElement("textarea");
-            textArea.value = text;
-            document.body.appendChild(textArea);
-            textArea.focus();
-            textArea.select();
-            try { document.execCommand('copy'); } catch (e) {}
-            document.body.removeChild(textArea);
-            copyFn = Promise.resolve();
-        }
-
-        // Show toast notification
-        var toastHTML = '<div class="toast align-items-center text-bg-success border-0" role="alert" aria-live="assertive" aria-atomic="true">' +
-            '<div class="d-flex"><div class="toast-body">Copied to clipboard</div>' +
-            '<button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div></div>';
-        var container = document.getElementById('toastContainer');
-        container.insertAdjacentHTML('beforeend', toastHTML);
-        var toastEl = container.lastElementChild;
-        var toast = new bootstrap.Toast(toastEl, { delay: 2000 });
-        toast.show();
-        toastEl.addEventListener('hidden.bs.toast', function() { toastEl.remove(); });
-    }
-
-    // Check auto-refresh state before HTMX polling fires
-    document.body.addEventListener('htmx:trigger', function(event) {
-        var autoRefresh = document.body.getAttribute('data-auto-refresh');
-        if (autoRefresh === 'false' && event.detail.elt && event.detail.elt.hasAttribute('data-auto-poll')) {
-            event.preventDefault();
-        }
-    });
-</script>
-
-{{if .Groups}}
-    {{range .Groups}}
-    <div class="stream-group">
-        <div class="stream-group-header" data-bs-toggle="collapse" data-bs-target="#group-{{.GroupName}}" aria-expanded="true">
-            <h5>
-                <span class="collapse-icon">&#9660;</span>
-                {{.GroupName}}
-                <span class="badge bg-secondary">{{len .Paths}}</span>
-            </h5>
-        </div>
-        <div class="collapse show" id="group-{{.GroupName}}">
-            <div class="row g-3">
-                {{range .Paths}}
-                <div class="col-12 col-md-6 col-lg-4 col-xxl-3">
-                    <div class="card stream-card h-100">
-                        <!-- Video Player -->
-                        {{if (eq .Ready true)}}
-                            {{if (eq .Source.Type "webRTCSession")}}
-                            <div class="video-container">
-                                <iframe src="{{.StreamUrl}}" scrolling="no" allowfullscreen></iframe>
-                            </div>
-                            {{else}}
-                            <div class="video-container">
-                                <video id="{{.ID}}" controls></video>
-                            </div>
-                            <script>setupPlayer('{{.ID}}', '{{.StreamUrl}}/index.m3u8');</script>
-                            {{end}}
-                        {{else}}
-                        <div class="video-container d-flex align-items-center justify-content-center">
-                            <span class="text-muted">Stream not ready</span>
-                        </div>
-                        {{end}}
-
-                        <!-- Stream Info (clickable to open modal) -->
-                        <div class="card-body py-2 px-3"
-                             hx-get="{{$.BaseURL}}/stream-detail/{{.ID}}"
-                             hx-target="#streamDetailContent"
-                             hx-swap="innerHTML"
-                             title="Click for details">
-                            <div class="stream-info">
-                                <p class="stream-name mb-0">
-                                    {{if .IsRecording}}<span class="recording-indicator" title="Recording">&#9679;</span> {{end}}{{.PrettyName}}
-                                </p>
-                                <div class="stream-meta">
-                                    {{if (ne .Source.Type "")}}
-                                    <span class="badge bg-info badge-source">{{.Source.Type}}</span>
-                                    {{end}}
-                                    <span hx-get="{{$.BaseURL}}/viewCount/{{.ID}}" hx-trigger="every 5s" hx-target="#viewCount_{{.ID}}" data-auto-poll>
-                                        <span id="viewCount_{{.ID}}">Viewers: {{.TotalReaders}}</span>
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Protocol Links -->
-                        <div class="card-footer py-1 px-3">
-                            <div class="protocol-links">
-                                {{if (ne .StreamWebRTC "")}}
-                                <a class="btn btn-outline-primary btn-sm" href="{{.StreamWebRTC}}/?muted=false&autoplay=true" target="_blank" title="Open WebRTC stream">WebRTC</a>
-                                {{end}}
-                                {{if (ne .StreamHls "")}}
-                                <a class="btn btn-outline-primary btn-sm" href="{{.StreamHls}}/?muted=false&autoplay=true" target="_blank" title="Open HLS stream">HLS</a>
-                                {{end}}
-                                {{if (ne .StreamMoq "")}}
-                                <a class="btn btn-outline-primary btn-sm" href="{{.StreamMoq}}/?muted=false&autoplay=true" target="_blank" title="Open MoQ stream">MoQ</a>
-                                {{end}}
-                                {{if (ne .StreamRtmp "")}}
-                                <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamRtmp}}')" title="Copy RTMP URL">RTMP</button>
-                                {{end}}
-                                {{if (ne .StreamRtsp "")}}
-                                <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamRtsp}}')" title="Copy RTSP URL">RTSP</button>
-                                {{end}}
-                                {{if (ne .StreamSrt "")}}
-                                <button class="btn btn-outline-secondary btn-sm" onclick="copyToClipboard('{{.StreamSrt}}')" title="Copy SRT URL">SRT</button>
-                                {{end}}
-                            </div>
+                    <!-- Protocol Links -->
+                    <div class="card-footer py-1 px-3">
+                        <div class="protocol-links" data-part="links">
+                            {{if .StreamWebRTC}}<a class="btn btn-outline-primary btn-sm" href="{{.StreamWebRTC}}/?muted=false&autoplay=true" target="_blank" title="Open WebRTC stream">WebRTC</a>{{end}}
+                            {{if .StreamHls}}<a class="btn btn-outline-primary btn-sm" href="{{.StreamHls}}/?muted=false&autoplay=true" target="_blank" title="Open HLS stream">HLS</a>{{end}}
+                            {{if .StreamMoq}}<a class="btn btn-outline-primary btn-sm" href="{{.StreamMoq}}/?muted=false&autoplay=true" target="_blank" title="Open MoQ stream">MoQ</a>{{end}}
+                            {{if .StreamRtmp}}<button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamRtmp}}" title="Copy RTMP URL">RTMP</button>{{end}}
+                            {{if .StreamRtsp}}<button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamRtsp}}" title="Copy RTSP URL">RTSP</button>{{end}}
+                            {{if .StreamSrt}}<button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamSrt}}" title="Copy SRT URL">SRT</button>{{end}}
+                            {{if .StreamHls}}<button type="button" class="btn btn-outline-secondary btn-sm" data-copy="{{.StreamHls}}/index.m3u8" title="Copy HLS .m3u8 URL">M3U8</button>{{end}}
                         </div>
                     </div>
                 </div>
-                {{end}}
             </div>
+            {{end}}
         </div>
     </div>
-    {{end}}
-{{else}}
-    <div class="empty-state">
-        <h4>No Active Streams</h4>
-        <p>There are no active streams or paths on the MediaMTX server.</p>
-        <button class="btn btn-outline-secondary btn-sm"
-                hx-get="{{.BaseURL}}/connect-to-server/"
-                hx-target="#server-paths">
-            Try Again
-        </button>
-    </div>
+</div>
 {{end}}

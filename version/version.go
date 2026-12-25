@@ -9,34 +9,32 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-
-	log "github.com/s00500/env_logger"
 )
 
 type VersionInfo struct {
 	PackageName string
-	Version string
-	Commit  string
+	Version     string
+	Commit      string
 }
 
 // Version determines version and commit information based on multiple data sources:
-//  - Version information dynamically added by `git archive` in the remaining to parameters.
-//  - A hardcoded version number passed as first parameter.
-//  - Commit information added to the binary by `go build`.
+//   - Version information dynamically added by `git archive` in the remaining to parameters.
+//   - A hardcoded version number passed as first parameter.
+//   - Commit information added to the binary by `go build`.
 //
 // It's supposed to be called like this in combination with setting the `export-subst` attribute for the corresponding
 // file in .gitattributes:
 //
-//     var Version = version.Version("1.0.0-rc2", "$Format:%(describe)$", "$Format:%H$")
+//	var Version = version.Version("1.0.0-rc2", "$Format:%(describe)$", "$Format:%H$")
 //
 // When exported using `git archive`, the placeholders are replaced in the file and this version information is
 // preferred. Otherwise the hardcoded version is used and augmented with commit information from the build metadata.
-func Version(packageName,version, gitDescribe, gitHash string) *VersionInfo {
+func Version(packageName, version, gitDescribe, gitHash string) *VersionInfo {
 	if !strings.HasPrefix(gitDescribe, "$") && !strings.HasPrefix(gitHash, "$") {
 		return &VersionInfo{
 			PackageName: packageName,
-			Version: gitDescribe,
-			Commit:  gitHash,
+			Version:     gitDescribe,
+			Commit:      gitHash,
 		}
 	} else {
 		commit := ""
@@ -66,29 +64,30 @@ func Version(packageName,version, gitDescribe, gitHash string) *VersionInfo {
 		}
 
 		return &VersionInfo{
-			Version: version,
-			Commit:  commit,
+			PackageName: packageName,
+			Version:     version,
+			Commit:      commit,
 		}
 	}
 }
 
 // Print writes verbose version output to stdout.
 func (v *VersionInfo) Print(maker string) {
-	log.Infof(v.PackageName, "version:", v.Version)
-	log.Infof("Made By:", maker)
-	log.Infof("")
+	fmt.Println(v.PackageName, "version:", v.Version)
+	fmt.Println("Made By:", maker)
+	fmt.Println()
 
-	log.Infof("Build information:")
+	fmt.Println("Build information:")
 	fmt.Printf("  Go version: %s (%s, %s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	if v.Commit != "" {
-		log.Infof("  Git commit:", v.Commit)
+		fmt.Println("  Git commit:", v.Commit)
 	}
 
 	if r, err := readOsRelease(); err == nil {
-		log.Infof("")
-		log.Infof("System information:")
-		log.Infof("  Platform:", r.Name)
-		log.Infof("  Platform version:", r.DisplayVersion())
+		fmt.Println()
+		fmt.Println("System information:")
+		fmt.Println("  Platform:", r.Name)
+		fmt.Println("  Platform version:", r.DisplayVersion())
 	}
 }
 

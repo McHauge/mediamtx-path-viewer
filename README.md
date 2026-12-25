@@ -9,6 +9,10 @@ But you can chose with the app settings what you want it to be.
 
 By default the app will show the HLS feed for everything other than a paths that are specifically published as a WebRTC feed
 
+Tested with MediaMTX v1.23.0, older versions should work with fewer details.
+
+Categories start closed, and videos only play while their category is open and they are on screen, to save mobile data.
+
 Unraid link for icon on docker page:
 127.0.0.1/(app path)/static/pictures/icon.png
 
@@ -23,7 +27,7 @@ https://github.com/McHauge/mediamtx-path-viewer/releases
 
 ## MediaMTX API
 MEDIAMTX_API_URL=http://api.example.com  
-MEDIAMTX_API_PORT=9997  
+MEDIAMTX_API_PORT=9997 (a port in MEDIAMTX_API_URL wins over this)  
 MEDIAMTX_USERNAME=(if enabled in the MediaMTX config)  
 MEDIAMTX_PASSWORD=  
 
@@ -32,6 +36,11 @@ MEDIAMTX_WEBRTC_URL=https://wbrtc.example.com
 MEDIAMTX_HLS_URL=https://cdn.example.com  
 MEDIAMTX_RTMP_URL=rtmp://cdn.example.com  
 MEDIAMTX_RTSP_URL=rtspt://cdn.example.com  
+
+## Optional
+MEDIAMTX_MOQ_URL=https://moq.example.com  
+MEDIAMTX_SRT_URL=srt://cdn.example.com:8890  
+MEDIAMTX_PLAYBACK_URL=https://playback.example.com (to play recordings)  
 
 ## App Settings
 APP_PORT=8080  
