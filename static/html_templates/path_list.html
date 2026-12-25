@@ -5,17 +5,13 @@
         {{.GroupName}}
         <span class="badge bg-secondary group-count"></span>
     </button></h2>
-    <!-- Closed at first, players only run while their category is open -->
+    <!-- Closed unless app.js remembers it as open, players only run while their category is open -->
     <div class="collapse" id="group-{{.GroupName}}">
         <div class="row g-3 pb-1">
             {{range .Paths}}
             <div class="col-12 col-md-6 col-lg-4 col-xxl-3" data-path="{{.Name}}" data-status="{{.Status}}" data-player="{{.Player}}" data-src="{{.PlayerUrl}}" data-bytes="{{.InboundBytes}}">
                 <div class="card stream-card h-100">
-                    <!-- Video Player, filled by app.js -->
-                    <div class="video-container">
-                        <div class="player"></div>
-                        <div class="player-offline text-body-secondary">Stream not ready</div>
-                    </div>
+                    {{template "player.html" .}}
 
                     <!-- Stream Info (opens the modal) -->
                     <button type="button" class="card-body stream-info py-2 px-3" title="Click for details"

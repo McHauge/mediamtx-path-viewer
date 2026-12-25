@@ -193,6 +193,66 @@ func TestStreamList(t *testing.T) {
 	}
 }
 
+// Streams that are not ready have no player, but the URL to try them
+func TestNotReady(t *testing.T) {
+	const path = `{"name":"cam","available":false,"online":true,"source":{"type":"rtspSource"},"recording":false}`
+	url := startViewer(t, "", map[string][]string{"/paths/list": {path}}, map[string]string{"/paths/get/cam": path})
+	for _, page := range []string{"/connect-to-server/", "/stream-detail/cam"} {
+		getPartial(t, url+page, `data-player="" data-src="http://hls/cam/index.m3u8"`, "data-connect")
+	}
+}
+
+func TestSourceURL(t *testing.T) {
+	url := startViewer(t, "", nil, map[string]string{
+		"/paths/get/cam":           `{"name":"cam","confName":"cam","recording":false,"source":{"type":"hlsSource"}}`,
+		"/config/paths/get/cam":    `{"source":"hlss://example.com/live/index.m3u8"}`,
+		"/paths/get/secret":        `{"name":"secret","confName":"secret","recording":false,"source":{"type":"rtspSource"}}`,
+		"/config/paths/get/secret": `{"source":"rtsp://admin:hunter2@example.com/cam"}`,
+	})
+	defer func() { MEDIAMTX_SHOW_SOURCES, MEDIAMTX_CENSOR_SOURCES = false, false }()
+	MEDIAMTX_CENSOR_SOURCES = true
+
+	if body := getPartial(t, url+"/stream-detail/cam"); strings.Contains(body, "example.com") {
+		t.Error("shows the source while it is switched off")
+	}
+	MEDIAMTX_SHOW_SOURCES = true
+	getPartial(t, url+"/stream-detail/cam", `data-copy="https://example.com/live/index.m3u8"`)
+	if body := getPartial(t, url+"/stream-detail/secret", `data-copy="rtsp://CENSORED:CENSORED@example.com/cam"`); strings.Contains(body, "hunter2") {
+		t.Error("shows a password")
+	}
+	MEDIAMTX_CENSOR_SOURCES = false
+	getPartial(t, url+"/stream-detail/secret", `data-copy="rtsp://admin:hunter2@example.com/cam"`)
+}
+
+func TestShareableSource(t *testing.T) {
+	for source, want := range map[string]string{
+		"rtsp://example.com:554/cam":                       "rtsp://example.com:554/cam",
+		"wheps://example.com/cam/whep":                     "https://example.com/cam/whep",
+		"rtsp://admin@example.com/cam":                     "rtsp://CENSORED@example.com/cam",
+		"rtsp://admin:p@ss@example.com/cam":                "rtsp://CENSORED:CENSORED@example.com/cam",
+		"hlss://example.com/a.m3u8?token=s3cret&b=2":       "https://example.com/a.m3u8?token=CENSORED&b=CENSORED",
+		"hlss://example.com/a.m3u8?s3cret==":               "https://example.com/a.m3u8?CENSORED",
+		"srt://example.com:1?streamid=a&passphrase=s3cret": "srt://example.com:1?streamid=CENSORED&passphrase=CENSORED",
+		"https://example.com/a#s3cret":                     "https://example.com/a#CENSORED",
+		// Passwords that should have been escaped
+		"rtsp://admin:12/34@example.com/cam": "",
+		"rtsp://admin:12?34@example.com/cam": "",
+		"rtsp://admin:12#34@example.com/cam": "",
+		"rtsp://admin:s3/cret@example.com/":  "",
+		"rtsp://example.com/$G1":             "",
+		"publisher":                          "",
+	} {
+		if got := shareableSource(source, true); got != want {
+			t.Errorf("%q: got %q, want %q", source, got, want)
+		}
+	}
+
+	const full = "rtsp://admin:hunter2@example.com/cam?token=1"
+	if got := shareableSource(full, false); got != full {
+		t.Errorf("not censored: got %q", got)
+	}
+}
+
 func TestRecordingFallback(t *testing.T) {
 	url := startViewer(t, "", map[string][]string{
 		"/paths/list":      {`{"name":"a"}`, `{"name":"b"}`}, // before v1.22

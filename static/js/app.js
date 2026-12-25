@@ -13,14 +13,15 @@ const RETRY_MAX = 15000;
 const players = new Map(); // card -> running player
 const stopTimers = new Map(); // card -> timer that stops the player
 
-function startPlayer(card) {
-    if (players.has(card) || !card.dataset.player) return;
+// type is "hls" to try a stream that is not ready, see data-connect
+function startPlayer(card, type = card.dataset.player) {
+    if (players.has(card) || !type) return;
 
     const box = card.querySelector(".player");
-    const player = { hls: null, video: null, retryTimer: 0, retries: 0 };
+    const player = { type, src: card.dataset.src, hls: null, video: null, retryTimer: 0, retries: 0 };
     players.set(card, player);
 
-    if (card.dataset.player === "webrtc") {
+    if (type === "webrtc") {
         // MediaMTX's own player page, it reconnects by itself
         const iframe = document.createElement("iframe");
         iframe.src = card.dataset.src;
@@ -42,17 +43,24 @@ function startPlayer(card) {
     message.className = "player-message";
     box.replaceChildren(video, message);
 
-    loadHls(player, card.dataset.src, message);
+    if (!card.dataset.player) message.textContent = "Connecting...";
+    loadHls(card, player, message);
 }
 
-function loadHls(player, src, message) {
-    const { video } = player;
+function loadHls(card, player, message) {
+    const { video, src } = player;
     const play = () => video.play().catch(() => {}); // autoplay can be blocked, the controls still work
     const retry = (reason) => {
+        if (!card.dataset.player) {
+            // Still not ready after the user tried it, give the button back instead of trying forever
+            stopPlayer(card);
+            card.querySelector(".player-status").textContent = "Could not connect to the stream";
+            return;
+        }
         const delay = Math.min(RETRY_MIN * 2 ** player.retries++, RETRY_MAX);
         message.textContent = reason + ", retrying...";
         clearTimeout(player.retryTimer);
-        player.retryTimer = setTimeout(() => loadHls(player, src, message), delay);
+        player.retryTimer = setTimeout(() => loadHls(card, player, message), delay);
     };
     const playing = () => {
         player.retries = 0;
@@ -60,7 +68,13 @@ function loadHls(player, src, message) {
     };
 
     if (Hls.isSupported()) {
-        const hls = new Hls({ maxLiveSyncPlaybackRate: 1.5 });
+        const config = { maxLiveSyncPlaybackRate: 1.5 };
+        if (!card.dataset.player) {
+            // MediaMTX already waits for the source before it answers, so ask only once
+            const policy = Hls.DefaultConfig.manifestLoadPolicy.default;
+            config.manifestLoadPolicy = { default: { ...policy, errorRetry: null, timeoutRetry: null } };
+        }
+        const hls = new Hls(config);
         player.hls = hls;
         hls.on(Hls.Events.MANIFEST_PARSED, play);
         hls.on(Hls.Events.FRAG_BUFFERED, playing);
@@ -139,6 +153,14 @@ const observer = new IntersectionObserver((entries) => {
     }
 }, { rootMargin: "200px" });
 
+// Asking for a stream makes MediaMTX connect to its on-demand source
+document.addEventListener("click", (event) => {
+    const card = event.target.closest("[data-connect]")?.closest("[data-path]");
+    if (!card) return;
+    card.querySelector(".player-status").textContent = "Stream not ready";
+    startPlayer(card, "hls");
+});
+
 // Closing a category stops its players right away, also when they have sound
 document.addEventListener("hide.bs.collapse", (event) => {
     for (const card of event.target.querySelectorAll("[data-path]")) stopPlayer(card);
@@ -148,6 +170,41 @@ document.addEventListener("hide.bs.collapse", (event) => {
 
 const list = document.getElementById("server-paths"); // only on the streams page
 const samples = new Map(); // path -> last byte counter, for the bitrate
+
+// Each browser remembers which categories are open, the others start closed
+const OPEN_KEY = "openCategories";
+
+function loadOpenCategories() {
+    try {
+        const names = JSON.parse(localStorage.getItem(OPEN_KEY));
+        return Array.isArray(names) ? names : [];
+    } catch {
+        return []; // storage is blocked or has something else in it
+    }
+}
+
+// Only saves what is on the page, so categories that are gone are forgotten
+function saveOpenCategories() {
+    const open = [...list.children].filter((group) => group.querySelector(".collapse.show"));
+    try {
+        localStorage.setItem(OPEN_KEY, JSON.stringify(open.map((group) => group.dataset.group)));
+    } catch {
+        // storage is blocked, everything works except remembering
+    }
+}
+
+function openIfRemembered(group) {
+    if (!loadOpenCategories().includes(group.dataset.group)) return;
+    group.querySelector(".collapse").classList.add("show");
+    const button = group.querySelector(".stream-group-header");
+    button.classList.remove("collapsed");
+    button.setAttribute("aria-expanded", "true");
+}
+
+if (list) {
+    list.addEventListener("shown.bs.collapse", saveOpenCategories);
+    list.addEventListener("hidden.bs.collapse", saveOpenCategories);
+}
 
 // Merges a new list into the page. Only what changed is replaced, so open
 // categories stay open and videos keep playing.
@@ -189,6 +246,7 @@ function mergeChildren(parent, next, key, update) {
         if (old) {
             update(old, child);
         } else {
+            if (key === "group") openIfRemembered(child);
             parent.insertBefore(child, parent.children[index] || null);
             htmx.process(child);
         }
@@ -197,6 +255,7 @@ function mergeChildren(parent, next, key, update) {
 
 function updateCard(card, next) {
     const playerChanged = card.dataset.player !== next.dataset.player || card.dataset.src !== next.dataset.src;
+    const running = players.get(card);
     Object.assign(card.dataset, next.dataset);
 
     for (const part of next.querySelectorAll("[data-part]")) {
@@ -206,7 +265,9 @@ function updateCard(card, next) {
         if (old.innerHTML !== part.innerHTML) old.replaceChildren(...part.childNodes);
     }
 
-    if (playerChanged) {
+    // A stream that the user started is already playing when it becomes ready
+    const keep = running && running.type === card.dataset.player && running.src === card.dataset.src;
+    if (playerChanged && !keep) {
         stopPlayer(card);
         if (onScreen.has(card)) startPlayer(card);
     }

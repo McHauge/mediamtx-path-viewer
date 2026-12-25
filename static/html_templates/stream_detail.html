@@ -3,17 +3,16 @@
 
 <!-- Video Player, filled by app.js -->
 <div data-path="{{.Name}}" data-player="{{.Player}}" data-src="{{.PlayerUrl}}">
-    <div class="video-container">
-        <div class="player"></div>
-        <div class="player-offline text-body-secondary">Stream not ready</div>
-    </div>
+    {{template "player.html" .}}
 </div>
 
 <!-- Metadata -->
 <dl class="detail-meta row mt-3 mb-2">
     {{if (ne .Source.Type "")}}
     <dt class="col-sm-4">Source</dt>
-    <dd class="col-sm-8"><span class="badge bg-info badge-source">{{.Source.Type}}</span></dd>
+    <dd class="col-sm-8"><span class="badge bg-info badge-source">{{.Source.Type}}</span>
+        {{if .SourceURL}}<button type="button" class="btn btn-outline-secondary btn-sm ms-2" data-copy="{{.SourceURL}}" title="{{.SourceURL}}">Copy source</button>{{end}}
+    </dd>
     {{end}}
 
     <dt class="col-sm-4">Status</dt>

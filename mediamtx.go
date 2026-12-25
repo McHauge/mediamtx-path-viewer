@@ -136,6 +136,75 @@ func getMediamtxPath(ctx context.Context, client *http.Client, name string) (Pat
 	return path, nil
 }
 
+// getSourceURL returns where MediaMTX pulls a path from. It is empty when the path is
+// published to MediaMTX, or when the URL can't be shown.
+func getSourceURL(ctx context.Context, client *http.Client, path Path) string {
+	if !MEDIAMTX_SHOW_SOURCES || !strings.HasSuffix(path.Source.Type, "Source") {
+		return ""
+	}
+
+	var conf struct {
+		Source string `json:"source"`
+	}
+	if err := mediamtxAPIRequest(ctx, client, "/v3/config/paths/get/"+escapePath(path.ConfName), &conf); err != nil {
+		log.Debugf("Getting the source of %s: %s", path.Name, err)
+		return ""
+	}
+	return shareableSource(conf.Source, MEDIAMTX_CENSOR_SOURCES)
+}
+
+const censored = "CENSORED"
+
+// shareableSource converts a source from the MediaMTX config to a normal URL.
+// It returns an empty string for sources that are not a URL or that can't be censored safely.
+func shareableSource(source string, censor bool) string {
+	u, err := url.Parse(source)
+	if err != nil || u.Host == "" || strings.Contains(source, "$") { // $ is a placeholder that MediaMTX fills in
+		return ""
+	}
+
+	// MediaMTX has its own schemes for these
+	switch u.Scheme {
+	case "hls", "whep":
+		u.Scheme = "http"
+	case "hlss", "wheps":
+		u.Scheme = "https"
+	}
+	if !censor {
+		return u.String()
+	}
+
+	// An @ after the host is most likely a password with an unescaped / ? or #,
+	// parts of it are then in the wrong place
+	if strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+		return ""
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword {
+			u.User = url.UserPassword(censored, censored)
+		} else {
+			u.User = url.User(censored)
+		}
+	}
+	if u.RawQuery != "" {
+		// We can't know which values are secret, so none of them is shown
+		params := strings.Split(u.RawQuery, "&")
+		for i, param := range params {
+			key, value, _ := strings.Cut(param, "=")
+			if strings.Trim(value, "=") == "" {
+				params[i] = censored // can be a token without a name
+			} else {
+				params[i] = key + "=" + censored
+			}
+		}
+		u.RawQuery = strings.Join(params, "&")
+	}
+	if u.Fragment != "" {
+		u.Fragment, u.RawFragment = censored, ""
+	}
+	return u.String()
+}
+
 // markRecordings fills IsRecording. MediaMTX reports it since v1.22, on older
 // versions every path that has recordings is marked.
 func markRecordings(ctx context.Context, client *http.Client, paths []Path) {
@@ -210,13 +279,13 @@ func formatPathData(path *Path) {
 		path.StreamSrt = fmt.Sprintf("%s?streamid=read:%s", MEDIAMTX_SRT_URL, path.Name)
 	}
 
+	// The URL is also set when the path is not ready, requesting it starts on-demand sources
+	path.PlayerUrl = path.StreamHls + "/index.m3u8"
 	if path.Ready {
+		path.Player = "hls"
 		if path.Source.Type == "webRTCSession" {
 			path.Player = "webrtc"
 			path.PlayerUrl = path.StreamWebRTC + "/"
-		} else {
-			path.Player = "hls"
-			path.PlayerUrl = path.StreamHls + "/index.m3u8"
 		}
 	}
 

@@ -12,6 +12,7 @@ import (
 	"mediamtx-path-viewer/version"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,13 +43,15 @@ var (
 	MEDIAMTX_USERNAME string
 	MEDIAMTX_PASSWORD string
 
-	MEDIAMTX_WEBRTC_URL   string
-	MEDIAMTX_HLS_URL      string
-	MEDIAMTX_RTMP_URL     string
-	MEDIAMTX_RTSP_URL     string
-	MEDIAMTX_MOQ_URL      string
-	MEDIAMTX_SRT_URL      string
-	MEDIAMTX_PLAYBACK_URL string
+	MEDIAMTX_WEBRTC_URL     string
+	MEDIAMTX_HLS_URL        string
+	MEDIAMTX_RTMP_URL       string
+	MEDIAMTX_RTSP_URL       string
+	MEDIAMTX_MOQ_URL        string
+	MEDIAMTX_SRT_URL        string
+	MEDIAMTX_PLAYBACK_URL   string
+	MEDIAMTX_SHOW_SOURCES   bool // show where MediaMTX pulls streams from, to everyone
+	MEDIAMTX_CENSOR_SOURCES bool // hide logins and tokens in them
 
 	// Default values
 	basePath = ""     // Default to /monitor
@@ -185,7 +188,7 @@ func setupRoutes(router *http.ServeMux, client *http.Client, playbackClient *htt
 		}
 		paths := []Path{path}
 		markRecordings(r.Context(), client, paths)
-		return PathDetailData{Path: paths[0], BaseURL: basePath}, nil
+		return PathDetailData{Path: paths[0], BaseURL: basePath, SourceURL: getSourceURL(r.Context(), client, path)}, nil
 	})
 
 	// Update the view count in the stream detail
@@ -309,6 +312,9 @@ func getEnv() {
 	MEDIAMTX_SRT_URL = os.Getenv("MEDIAMTX_SRT_URL")
 	MEDIAMTX_PLAYBACK_URL = strings.TrimRight(os.Getenv("MEDIAMTX_PLAYBACK_URL"), "/")
 
+	MEDIAMTX_SHOW_SOURCES = getEnvBool("MEDIAMTX_SHOW_SOURCES", false)
+	MEDIAMTX_CENSOR_SOURCES = getEnvBool("MEDIAMTX_CENSOR_SOURCES", true)
+
 	APP_PORT := os.Getenv("APP_PORT")
 	if APP_PORT != "" {
 		port = APP_PORT
@@ -347,4 +353,16 @@ func getEnv() {
 	if err != nil {
 		log.Fatalf("Invalid MEDIAMTX_API_URL: %v", err)
 	}
+}
+
+func getEnvBool(name string, defaultValue bool) bool {
+	value := os.Getenv(name)
+	if value == "" {
+		return defaultValue
+	}
+	result, err := strconv.ParseBool(value)
+	if err != nil {
+		log.Fatalf("Invalid %s %q, use true or false", name, value)
+	}
+	return result
 }

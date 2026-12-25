@@ -41,7 +41,8 @@
 - **Code generation** — `go generate` runs `injectGitVars.sh` to produce `gitinfo.go` (git-ignored) with build metadata. This must run before building.
 - **Tests** — `go generate && go test ./...`; `startViewer` in `viewer_test.go` runs the app against a fake API. The release workflow runs them too.
 - **The stream list is merged, not swapped** — `app.js` merges each response of `/connect-to-server/` into the page (`data-group`, `data-path`, `data-part`), so playing videos are not restarted.
-- **Players only run when visible** — categories start collapsed; collapsing one, or scrolling a card away, destroys its player.
+- **Players only run when visible** — categories start collapsed, except those this browser remembers as open (`localStorage`); collapsing one, or scrolling a card away, destroys its player.
+- **Streams that are not ready** (`data-player=""`) show a play button. It requests the HLS URL, which makes MediaMTX start an on-demand source.
 
 ## Development Workflow
 
@@ -100,6 +101,8 @@ Releases are automated via GitHub Actions. Push a git tag to trigger GoReleaser,
 | `MEDIAMTX_MOQ_URL` | _(empty)_ | MoQ (Media-over-QUIC) stream base URL — MediaMTX serves a browser player at this address (default port 8892) |
 | `MEDIAMTX_SRT_URL` | _(empty)_ | SRT base URL, e.g. `srt://host:8890` — the path is appended as `?streamid=read:{path}`, not as a URL path |
 | `MEDIAMTX_PLAYBACK_URL` | _(empty)_ | MediaMTX playback server base URL (enables recording segment playback) |
+| `MEDIAMTX_SHOW_SOURCES` | `false` | Show the source URL of pulled paths in the stream detail. The app has no login, so everyone sees them |
+| `MEDIAMTX_CENSOR_SOURCES` | `true` | Replace logins and query values in those URLs, see `shareableSource` |
 | `APP_PORT` | `8080` | Web server listen port |
 | `APP_PATH` | _(empty)_ | URL base path prefix (e.g., `/monitor`) |
 
@@ -120,6 +123,7 @@ All endpoints are paginated via `?page=N&itemsPerPage=N` where applicable.
 ### Currently Used Endpoints
 - `GET /v3/paths/list` — All active paths (paginated)
 - `GET /v3/paths/get/{name}` — Single path details (source, available/online, tracks2, readers, inboundFramesInError)
+- `GET /v3/config/paths/get/{name}` — Source URL of a pulled path (only with `MEDIAMTX_SHOW_SOURCES`)
 - `GET /v3/info` — Server version + startup time (uptime)
 - `GET /v3/hls/muxers/list` — HLS muxers (per-path bytesSent)
 - `GET /v3/hls/sessions/list` — HLS reader sessions (remoteAddr, user, isCDN, outboundBytes) — per-viewer HLS + geo

@@ -13,7 +13,8 @@ type HTMLdata struct {
 // PathDetailData is the data for the stream detail modal
 type PathDetailData struct {
 	Path
-	BaseURL string
+	BaseURL   string
+	SourceURL string // empty when it is not shown
 }
 
 type PathGroup struct {

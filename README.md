@@ -11,7 +11,9 @@ By default the app will show the HLS feed for everything other than a paths that
 
 Tested with MediaMTX v1.23.0, older versions should work with fewer details.
 
-Categories start closed, and videos only play while their category is open and they are on screen, to save mobile data.
+Categories start closed, and each browser remembers which ones you opened. Videos only play while their category is open and they are on screen, to save mobile data.
+
+On-demand sources are not started by the list. Press play on a stream to make MediaMTX connect to it.
 
 Unraid link for icon on docker page:
 127.0.0.1/(app path)/static/pictures/icon.png
@@ -41,6 +43,8 @@ MEDIAMTX_RTSP_URL=rtspt://cdn.example.com
 MEDIAMTX_MOQ_URL=https://moq.example.com  
 MEDIAMTX_SRT_URL=srt://cdn.example.com:8890  
 MEDIAMTX_PLAYBACK_URL=https://playback.example.com (to play recordings)  
+MEDIAMTX_SHOW_SOURCES=true (everyone who can open the page can copy the URLs that MediaMTX pulls from, off by default)  
+MEDIAMTX_CENSOR_SOURCES=true (replaces logins and query values in those URLs, on by default. It can't recognise secrets in the path, like stream keys)  
 
 ## App Settings
 APP_PORT=8080  
