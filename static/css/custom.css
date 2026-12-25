@@ -110,7 +110,7 @@ body {
 
 .player-message:empty,
 .player:not(:empty) + .player-offline,
-[data-player]:not([data-player=""]) .player-offline {
+[data-player]:not([data-player=""], [data-failed]) .player-offline {
     display: none;
 }
 

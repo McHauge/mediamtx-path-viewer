@@ -8,17 +8,18 @@
 
 const STOP_DELAY = 5000; // how long a card may be off screen before its player stops
 const RETRY_MIN = 2000;
-const RETRY_MAX = 15000;
+const RETRY_MAX = 30000; // every attempt is a new viewer in MediaMTX for about 30 seconds
+const MAX_ATTEMPTS = 3; // for streams that never played
 
 const players = new Map(); // card -> running player
 const stopTimers = new Map(); // card -> timer that stops the player
 
 // type is "hls" to try a stream that is not ready, see data-connect
 function startPlayer(card, type = card.dataset.player) {
-    if (players.has(card) || !type) return;
+    if (players.has(card) || !type || card.dataset.failed) return;
 
     const box = card.querySelector(".player");
-    const player = { type, src: card.dataset.src, hls: null, video: null, retryTimer: 0, retries: 0 };
+    const player = { type, src: card.dataset.src, hls: null, video: null, retryTimer: 0, retries: 0, played: false };
     players.set(card, player);
 
     if (type === "webrtc") {
@@ -50,11 +51,21 @@ function startPlayer(card, type = card.dataset.player) {
 function loadHls(card, player, message) {
     const { video, src } = player;
     const play = () => video.play().catch(() => {}); // autoplay can be blocked, the controls still work
-    const retry = (reason) => {
-        if (!card.dataset.player) {
-            // Still not ready after the user tried it, give the button back instead of trying forever
-            stopPlayer(card);
-            card.querySelector(".player-status").textContent = "Could not connect to the stream";
+    const giveUp = (reason) => {
+        stopPlayer(card);
+        card.querySelector(".player-status").textContent = reason; // shown with the play button
+    };
+    const retry = (reason, code) => {
+        // MediaMTX answers 404 when the source works but its HLS muxer does not, otherwise the source is down
+        if (!card.dataset.player && code !== 404) {
+            giveUp("Could not connect to the stream");
+            return;
+        }
+        if (!player.played && player.retries + 1 >= MAX_ATTEMPTS) {
+            card.dataset.failed = "true"; // don't start it again by itself
+            giveUp(card.dataset.player && code === 404
+                ? "MediaMTX receives this stream, but can't provide it as HLS"
+                : "Could not play the stream");
             return;
         }
         const delay = Math.min(RETRY_MIN * 2 ** player.retries++, RETRY_MAX);
@@ -64,6 +75,7 @@ function loadHls(card, player, message) {
     };
     const playing = () => {
         player.retries = 0;
+        player.played = true;
         message.textContent = "";
     };
 
@@ -87,7 +99,7 @@ function loadHls(card, player, message) {
                 data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR) {
                 message.textContent = "This browser can't play the codecs of this stream";
             } else if (data.response && data.response.code === 404) {
-                retry("Stream not found");
+                retry("Stream not found", 404);
             } else if (data.response && data.response.code === 401) {
                 retry("Not allowed to read this stream");
             } else {
@@ -157,8 +169,8 @@ const observer = new IntersectionObserver((entries) => {
 document.addEventListener("click", (event) => {
     const card = event.target.closest("[data-connect]")?.closest("[data-path]");
     if (!card) return;
-    card.querySelector(".player-status").textContent = "Stream not ready";
-    startPlayer(card, "hls");
+    delete card.dataset.failed;
+    startPlayer(card, card.dataset.player || "hls");
 });
 
 // Closing a category stops its players right away, also when they have sound
@@ -267,6 +279,10 @@ function updateCard(card, next) {
 
     // A stream that the user started is already playing when it becomes ready
     const keep = running && running.type === card.dataset.player && running.src === card.dataset.src;
+    if (playerChanged && !card.dataset.player) {
+        delete card.dataset.failed; // it stopped, so the next time may be different
+        card.querySelector(".player-status").textContent = "Stream not ready";
+    }
     if (playerChanged && !keep) {
         stopPlayer(card);
         if (onScreen.has(card)) startPlayer(card);
